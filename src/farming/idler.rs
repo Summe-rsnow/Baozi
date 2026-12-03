@@ -20,230 +20,6 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Embedded minimal 64-bit C# `steamclient64.dll` IPC worker compiled once via
-/// Windows' built-in `csc.exe` when running in dev mode (`nsh run`) where the
-/// Rust `baozi-idler.exe` sibling binary is not placed next to the runner exe.
-#[cfg(target_os = "windows")]
-const FALLBACK_CS_IDLER_SOURCE: &str = r#"
-using System;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Threading;
-
-internal static class BaoziIdler
-{
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool SetDllDirectory(string lpPathName);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr LoadLibrary(string lpFileName);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
-    private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool FreeLibrary(IntPtr hModule);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr CreateInterfaceFn([MarshalAs(UnmanagedType.LPStr)] string name, out int rc);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int CreateSteamPipeFn(IntPtr client);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    [return: MarshalAs(UnmanagedType.I1)]
-    private delegate bool BReleaseSteamPipeFn(IntPtr client, int pipe);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int ConnectToGlobalUserFn(IntPtr client, int pipe);
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void ReleaseUserFn(IntPtr client, int pipe, int user);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    [return: MarshalAs(UnmanagedType.I1)]
-    private delegate bool BGetCallbackFn(int pipe, IntPtr callbackMsg);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void FreeLastCallbackFn(int pipe);
-
-    private static volatile bool _stopPump;
-
-    private static int Main(string[] args)
-    {
-        if (args.Length < 1)
-        {
-            Console.Error.WriteLine("ERR 缺少 AppID 参数");
-            return 2;
-        }
-        uint appId;
-        if (!uint.TryParse(args[0], out appId) || appId == 0)
-        {
-            Console.Error.WriteLine("ERR 无效的 AppID");
-            return 2;
-        }
-
-        Environment.SetEnvironmentVariable("SteamAppId", appId.ToString());
-        Environment.SetEnvironmentVariable("SteamGameId", appId.ToString());
-
-        string steamDir = args.Length >= 2 ? args[1] : "";
-        string dllPath = FindSteamClient64(steamDir, out steamDir);
-        if (string.IsNullOrEmpty(dllPath))
-        {
-            Console.Error.WriteLine("ERR 未找到 Steam 安装目录下的 steamclient64.dll");
-            return 1;
-        }
-
-        SetDllDirectory(steamDir);
-        IntPtr mod = LoadLibrary(dllPath);
-        if (mod == IntPtr.Zero)
-        {
-            Console.Error.WriteLine("ERR 无法加载 steamclient64.dll");
-            return 1;
-        }
-
-        IntPtr proc = GetProcAddress(mod, "CreateInterface");
-        if (proc == IntPtr.Zero)
-        {
-            FreeLibrary(mod);
-            Console.Error.WriteLine("ERR steamclient64.dll 缺少 CreateInterface");
-            return 1;
-        }
-
-        var createInterface = (CreateInterfaceFn)Marshal.GetDelegateForFunctionPointer(proc, typeof(CreateInterfaceFn));
-        string[] versions = { "SteamClient021", "SteamClient020", "SteamClient019", "SteamClient018", "SteamClient017", "SteamClient016", "SteamClient015" };
-        IntPtr client = IntPtr.Zero;
-        foreach (string v in versions)
-        {
-            int rc;
-            client = createInterface(v, out rc);
-            if (client != IntPtr.Zero) break;
-        }
-        if (client == IntPtr.Zero)
-        {
-            FreeLibrary(mod);
-            Console.Error.WriteLine("ERR 无法创建 ISteamClient 接口");
-            return 1;
-        }
-
-        IntPtr vtable = Marshal.ReadIntPtr(client);
-        int ptrSize = IntPtr.Size;
-        var createPipe = (CreateSteamPipeFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 0 * ptrSize), typeof(CreateSteamPipeFn));
-        var releasePipe = (BReleaseSteamPipeFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 1 * ptrSize), typeof(BReleaseSteamPipeFn));
-        var connectUser = (ConnectToGlobalUserFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 2 * ptrSize), typeof(ConnectToGlobalUserFn));
-        var releaseUser = (ReleaseUserFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 4 * ptrSize), typeof(ReleaseUserFn));
-
-        int pipe = createPipe(client);
-        if (pipe == 0)
-        {
-            FreeLibrary(mod);
-            Console.Error.WriteLine("ERR CreateSteamPipe 失败，请确认本地 Steam 客户端正在运行");
-            return 1;
-        }
-
-        int user = connectUser(client, pipe);
-        if (user == 0)
-        {
-            releasePipe(client, pipe);
-            FreeLibrary(mod);
-            Console.Error.WriteLine("ERR 连接本地 Steam 会话失败，请确认 Steam 已启动且已登录账号");
-            return 1;
-        }
-
-        Console.Out.WriteLine("READY " + appId);
-        Console.Out.Flush();
-
-        _stopPump = false;
-        Thread pumpThread = null;
-        IntPtr getCbProc = GetProcAddress(mod, "Steam_BGetCallback");
-        IntPtr freeCbProc = GetProcAddress(mod, "Steam_FreeLastCallback");
-        if (getCbProc != IntPtr.Zero && freeCbProc != IntPtr.Zero)
-        {
-            var getCb = (BGetCallbackFn)Marshal.GetDelegateForFunctionPointer(getCbProc, typeof(BGetCallbackFn));
-            var freeCb = (FreeLastCallbackFn)Marshal.GetDelegateForFunctionPointer(freeCbProc, typeof(FreeLastCallbackFn));
-            pumpThread = new Thread(() =>
-            {
-                IntPtr msgBuf = Marshal.AllocHGlobal(64);
-                try
-                {
-                    while (!_stopPump)
-                    {
-                        try
-                        {
-                            int drained = 0;
-                            while (!_stopPump && drained < 32 && getCb(pipe, msgBuf))
-                            {
-                                freeCb(pipe);
-                                drained++;
-                            }
-                        }
-                        catch { break; }
-                        for (int i = 0; i < 5 && !_stopPump; i++)
-                        {
-                            Thread.Sleep(100);
-                        }
-                    }
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(msgBuf);
-                }
-            });
-            pumpThread.IsBackground = true;
-            pumpThread.Start();
-        }
-
-        try
-        {
-            string line;
-            while ((line = Console.In.ReadLine()) != null)
-            {
-                if (line.Trim().Equals("quit", StringComparison.OrdinalIgnoreCase)) break;
-            }
-        }
-        catch { }
-        finally
-        {
-            _stopPump = true;
-            if (pumpThread != null)
-            {
-                try { pumpThread.Join(1000); } catch { }
-            }
-            try { releaseUser(client, pipe, user); } catch { }
-            try { releasePipe(client, pipe); } catch { }
-            try { FreeLibrary(mod); } catch { }
-        }
-        return 0;
-    }
-
-    private static string FindSteamClient64(string overrideDir, out string resolvedDir)
-    {
-        string[] candidates = {
-            overrideDir,
-            @"C:\Program Files (x86)\Steam",
-            @"C:\Program Files\Steam",
-            @"D:\Steam",
-            @"D:\Program Files (x86)\Steam",
-            @"E:\Steam"
-        };
-        foreach (string dir in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(dir)) continue;
-            string d = File.Exists(dir) ? Path.GetDirectoryName(dir) : dir;
-            if (string.IsNullOrWhiteSpace(d)) continue;
-            string dll = Path.Combine(d, "steamclient64.dll");
-            if (File.Exists(dll))
-            {
-                resolvedDir = d;
-                return dll;
-            }
-        }
-        resolvedDir = "";
-        return "";
-    }
-}
-"#;
-
 struct RunningIdler {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -351,8 +127,8 @@ impl IdlerPool {
             return Ok(report);
         }
 
-        // 2. Locate or compile the worker executable once
-        let worker_exe = resolve_or_build_worker_exe()?;
+        // 2. Locate the pure-Rust worker executable
+        let worker_exe = resolve_worker_exe()?;
         let effective_steam_dir = detect_active_steam_client_dir(steam_dir);
 
         // 3. Start missing desired workers with a gentle stagger to keep Steam IPC stable
@@ -431,87 +207,60 @@ fn detect_active_steam_client_dir(fallback: Option<&Path>) -> Option<PathBuf> {
     fallback.map(Path::to_path_buf)
 }
 
-/// Locates the pure-Rust `baozi-idler.exe` beside `current_exe()`, or builds
-/// the cached lightweight native C# worker via Windows' built-in `csc.exe`.
-fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
+/// Locates the pure-Rust `baozi-idler` binary beside `current_exe()`.
+///
+/// In debug builds (`nsh run`), also checks Cargo's target directory and builds
+/// `baozi-idler` automatically once if needed.
+fn resolve_worker_exe() -> Result<PathBuf, String> {
+    let bin_name = if cfg!(windows) {
+        "baozi-idler.exe"
+    } else {
+        "baozi-idler"
+    };
+
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(if cfg!(windows) {
-            "baozi-idler.exe"
-        } else {
-            "baozi-idler"
-        });
+        let sibling = dir.join(bin_name);
         if sibling.exists() {
             return Ok(sibling);
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(debug_assertions)]
     {
-        let cache_dir = worker_cache_dir();
-        fs::create_dir_all(&cache_dir)
-            .map_err(|e| format!("无法创建挂卡工作目录 ({}): {e}", cache_dir.display()))?;
-        let cached_exe = cache_dir.join("baozi-idler-v3.exe");
-        if cached_exe.exists() {
-            return Ok(cached_exe);
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for profile in ["debug", "release"] {
+            let candidate = manifest_dir.join("target").join(profile).join(bin_name);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
         }
-        let _ = fs::remove_file(cache_dir.join("baozi-idler-v1.exe"));
-        let _ = fs::remove_file(cache_dir.join("baozi-idler-v2.exe"));
-
-        let csc_candidates = [
-            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0\csc.exe"),
-        ];
-        let Some(csc) = csc_candidates.into_iter().find(|p| p.exists()) else {
-            return Err(
-                "未找到 baozi-idler.exe，且系统缺少 64 位 csc.exe，请使用 cargo build 构建 baozi-idler"
-                    .to_string(),
-            );
-        };
-
-        let cs_path = cache_dir.join("baozi-idler-v3.cs");
-        fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE)
-            .map_err(|e| format!("写入挂卡辅助源码失败：{e}"))?;
-
-        let output = Command::new(&csc)
-            .args([
-                "/nologo",
-                "/target:winexe",
-                "/platform:x64",
-                "/optimize+",
-                &format!("/out:{}", cached_exe.display()),
-                &cs_path.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("编译本地挂卡进程失败：{e}"))?;
-
-        let _ = fs::remove_file(&cs_path);
-
-        if !output.status.success() || !cached_exe.exists() {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let detail = if !stdout.is_empty() { stdout } else { stderr };
-            return Err(format!("构建本地挂卡辅助程序失败：{detail}"));
+        let src_path = manifest_dir.join("src").join("bin").join("baozi-idler.rs");
+        if src_path.exists() {
+            let built = manifest_dir.join("target").join("debug").join(bin_name);
+            if let Some(parent) = built.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let mut cmd = Command::new("rustc");
+            cmd.args(["--edition", "2024", "-C", "opt-level=2"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&built);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(output) = cmd.output()
+                && output.status.success()
+                && built.exists()
+            {
+                return Ok(built);
+            }
         }
-        Ok(cached_exe)
     }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("原生 Steam 客户端挂卡目前仅支持 Windows 平台".to_string())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn worker_cache_dir() -> PathBuf {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
-        && !local_app_data.trim().is_empty()
-    {
-        return PathBuf::from(local_app_data).join("Baozi").join("idler");
-    }
-    std::env::temp_dir().join("baozi-idler")
+    Err(format!(
+        "未找到纯 Rust 挂卡组件 {bin_name}，请重新安装 Baozi 或确保程序目录文件完整"
+    ))
 }
 
 fn spawn_idler_worker(
@@ -651,51 +400,5 @@ fn spawn_idler_worker(
                 return Err("挂卡进程提前关闭输出通道，请确认本地 Steam 已登录".to_string());
             }
         }
-    }
-}
-
-#[cfg(all(test, target_os = "windows"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fallback_cs_idler_compiles_with_windows_csc() {
-        let csc_candidates = [
-            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
-            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0\csc.exe"),
-        ];
-        let Some(csc) = csc_candidates.into_iter().find(|p| p.exists()) else {
-            return;
-        };
-
-        let temp_dir = std::env::temp_dir().join(format!(
-            "baozi-idler-csc-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&temp_dir);
-        let cs_path = temp_dir.join("baozi-idler-test.cs");
-        let exe_path = temp_dir.join("baozi-idler-test.exe");
-        fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE).expect("write fallback cs source");
-
-        let output = Command::new(&csc)
-            .args([
-                "/nologo",
-                "/target:winexe",
-                "/platform:x64",
-                "/optimize+",
-                &format!("/out:{}", exe_path.display()),
-                &cs_path.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .expect("invoke csc.exe");
-
-        let _ = fs::remove_dir_all(&temp_dir);
-        assert!(
-            output.status.success(),
-            "csc.exe failed to compile FALLBACK_CS_IDLER_SOURCE:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }

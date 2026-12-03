@@ -34,9 +34,27 @@ jobs:
         shell: pwsh
         run: nsh package --target windows
 
-      - name: Customize Windows installer (admin, dir page, autostart cleanup)
+      - name: Build pure-Rust baozi-idler binary
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path "target/release" | Out-Null
+          rustc --edition 2024 -C opt-level=3 -C strip=symbols src/bin/baozi-idler.rs -o target/release/baozi-idler.exe
+          if (-not (Test-Path "target/release/baozi-idler.exe")) {
+            throw "target/release/baozi-idler.exe was not built"
+          }
+
+      - name: Bundle baozi-idler.exe and customize Windows installer
+        shell: pwsh
+        run: |
+          $idler = (Resolve-Path "target/release/baozi-idler.exe").Path
+          $stagedDirs = @(Get-ChildItem ".nsh/out" -Directory)
+          if ($stagedDirs.Count -eq 0) {
+            throw "No staged application directory found under .nsh/out/"
+          }
+          $stagedDirs | ForEach-Object {
+            Copy-Item $idler -Destination (Join-Path $_.FullName "baozi-idler.exe") -Force
+          }
+
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
           if (-not $iscc) {
             $iscc = @(
@@ -98,6 +116,24 @@ jobs:
             & $iscc "/O.nsh/out" $_.FullName
             if ($LASTEXITCODE -ne 0) {
               throw "ISCC.exe failed for $($_.FullName) with exit code $LASTEXITCODE"
+            }
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          Get-ChildItem ".nsh/out/*.zip" | ForEach-Object {
+            $zip = [System.IO.Compression.ZipFile]::Open($_.FullName, [System.IO.Compression.ZipArchiveMode]::Update)
+            try {
+              $exeEntry = $zip.Entries | Where-Object { $_.FullName -match '(^|/)Baozi\.exe$' } | Select-Object -First 1
+              $targetEntry = if ($exeEntry -and $exeEntry.FullName.Contains('/')) {
+                ($exeEntry.FullName.Substring(0, $exeEntry.FullName.LastIndexOf('/') + 1)) + "baozi-idler.exe"
+              } else {
+                "baozi-idler.exe"
+              }
+              $existing = $zip.GetEntry($targetEntry)
+              if ($existing) { $existing.Delete() }
+              [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $idler, $targetEntry) | Out-Null
+            } finally {
+              $zip.Dispose()
             }
           }
 
