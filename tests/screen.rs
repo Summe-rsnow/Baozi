@@ -123,6 +123,16 @@ fn toggles_builtin_script_and_opens_script_editor() -> Result<(), String> {
     app.press("启用或禁用脚本 >> nth=0")?;
     app.wait_for("已启用 2 / 3 个脚本")?;
 
+    // Built-in scripts expose the preview icon and open a read-only preview modal (no save button)
+    app.press("预览内置脚本源码 >> nth=0")?;
+    app.wait_for("预览内置脚本")?;
+    assert!(app.shows("只读预览"));
+    assert!(app.shows("复制源码"));
+    assert!(!app.shows("解析并保存脚本"));
+    app.press("关闭")?;
+    app.wait_for("新建脚本")?;
+    assert!(!app.shows("预览内置脚本"));
+
     // Open New Script editor dialog and create a script with a custom name
     app.press("新建脚本")?;
     app.wait_for("新建 Steam 用户脚本")?;
@@ -132,6 +142,12 @@ fn toggles_builtin_script_and_opens_script_editor() -> Result<(), String> {
 
     app.wait_for("我的商店价格高亮")?;
     assert!(app.shows("已启用 3 / 4 个脚本"));
+
+    // Custom script exposes the edit button and opens the editable modal
+    app.press("编辑脚本源码")?;
+    app.wait_for("编辑自定义脚本源码")?;
+    assert!(app.shows("解析并保存脚本"));
+    app.press("取消")?;
 
     Ok(())
 }
@@ -233,6 +249,30 @@ fn switches_farming_subtabs_adds_manual_appid_and_opens_about_dialog() -> Result
     app.press(concat!("v", env!("CARGO_PKG_VERSION")))?;
     app.wait_for("检测更新")?;
     assert!(app.shows("Summe-rsnow/Baozi"));
+
+    Ok(())
+}
+
+#[test]
+fn renders_and_dismisses_farming_summary_dialog_when_cards_dropped() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededFarmingSummaryTestApp>());
+    cfg.viewport = Size::new(Points(1040.0), Points(680.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("挂卡结束总结")?;
+    assert!(app.shows("全部挂完"));
+    assert!(app.shows("+4 张"));
+    assert!(app.shows("1 小时 5 分"));
+    assert!(app.shows("Counter-Strike 2"));
+    assert!(app.shows("Portal 2"));
+    assert!(app.shows("+3 张"));
+    assert!(app.shows("+1 张"));
+
+    app.press("知道了")?;
+    app.wait_for("登录新账号")?;
+    assert!(!app.shows("挂卡结束总结"));
 
     Ok(())
 }

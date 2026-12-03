@@ -35,7 +35,7 @@ use crate::accelerator::{
 };
 use crate::accounts::{AccountMetaOverride, SteamAccount, SteamEnvironment};
 use crate::farming::{
-    CardFarmer, FarmingLogEntry, FarmingSettings, FarmingSnapshot,
+    CardFarmer, FarmingLogEntry, FarmingSessionSummary, FarmingSettings, FarmingSnapshot,
 };
 use crate::scripts::{UserScript, built_in_steam_scripts};
 
@@ -62,11 +62,12 @@ pub enum FarmingSubTab {
     Logs,
 }
 
-/// Target payload for the New/Import/Edit Userscript modal dialog.
+/// Target payload for the New/Import/Preview/Edit Userscript modal dialog.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptEditorTarget {
     New,
     Import,
+    Preview(Box<UserScript>),
     Edit(Box<UserScript>),
 }
 
@@ -216,6 +217,9 @@ struct FarmingLogsState(Vec<FarmingLogEntry>);
 #[derive(Default, Clone, PartialEq)]
 struct FarmingBusyState(bool);
 
+#[derive(Default, Clone, PartialEq)]
+struct FarmingStoppingState(bool);
+
 // Dialog target signals
 #[derive(Default, Clone, PartialEq)]
 struct AboutOpenState(bool);
@@ -234,6 +238,9 @@ struct ConfirmRemoveAccountState(Option<SteamAccount>);
 
 #[derive(Default, Clone, PartialEq)]
 struct FarmingManualAppDialogState(bool);
+
+#[derive(Default, Clone, PartialEq)]
+struct FarmingSummaryDialogState(Option<FarmingSessionSummary>);
 
 // Private signal accessors for `store` and child module `store::actions`
 fn test_mode_sig() -> Signal<TestModeState> {
@@ -317,6 +324,9 @@ fn farming_logs_sig() -> Signal<FarmingLogsState> {
 fn farming_busy_sig() -> Signal<FarmingBusyState> {
     global::<FarmingBusyState>()
 }
+fn farming_stopping_sig() -> Signal<FarmingStoppingState> {
+    global::<FarmingStoppingState>()
+}
 fn about_open_sig() -> Signal<AboutOpenState> {
     global::<AboutOpenState>()
 }
@@ -334,6 +344,9 @@ fn confirm_remove_account_sig() -> Signal<ConfirmRemoveAccountState> {
 }
 fn farming_manual_app_dialog_sig() -> Signal<FarmingManualAppDialogState> {
     global::<FarmingManualAppDialogState>()
+}
+fn farming_summary_dialog_sig() -> Signal<FarmingSummaryDialogState> {
+    global::<FarmingSummaryDialogState>()
 }
 
 fn ensure_engine() -> AcceleratorEngine {
@@ -376,30 +389,20 @@ fn migrate_builtin_accel_rules(cfg: &mut AcceleratorConfig) {
     cfg.rules = defaults.rules;
 }
 
-/// Ensures built-in scripts are present while preserving user toggles, same-version edits,
-/// and custom scripts. When a built-in script ships a newer version, its source & metadata
-/// auto-upgrade while preserving the user's `enabled` toggle.
+/// Ensures built-in scripts stay synced to Baozi's canonical read-only presets while
+/// preserving each built-in script's user `enabled` toggle and all custom scripts.
 fn merge_scripts_with_builtins(saved: Vec<UserScript>) -> Vec<UserScript> {
     let builtins = built_in_steam_scripts();
     if saved.is_empty() {
         return builtins;
     }
     let mut out = Vec::new();
-    for preset in builtins {
+    for mut preset in builtins {
         if let Some(existing) = saved.iter().find(|s| s.id == preset.id) {
-            if existing.version == preset.version {
-                let mut preserved = existing.clone();
-                preserved.built_in = true;
-                out.push(preserved);
-            } else {
-                let mut upgraded = preset;
-                upgraded.enabled = existing.enabled;
-                upgraded.built_in = true;
-                out.push(upgraded);
-            }
-        } else {
-            out.push(preset);
+            preset.enabled = existing.enabled;
         }
+        preset.built_in = true;
+        out.push(preset);
     }
     for script in saved {
         if !script.built_in && !out.iter().any(|s| s.id == script.id) {
@@ -738,6 +741,10 @@ pub fn is_farming_busy() -> bool {
     farming_busy_sig().get().0
 }
 
+pub fn is_farming_stopping() -> bool {
+    farming_stopping_sig().get().0
+}
+
 pub fn farming_log_count() -> usize {
     farming_logs_sig().with(|l| l.0.len())
 }
@@ -772,7 +779,17 @@ pub fn open_import_script_dialog() {
     script_editor_sig().set(ScriptEditorState(Some(ScriptEditorTarget::Import)));
 }
 
+pub fn open_preview_script_dialog(script: UserScript) {
+    script_editor_sig().set(ScriptEditorState(Some(ScriptEditorTarget::Preview(Box::new(
+        script,
+    )))));
+}
+
 pub fn open_edit_script_dialog(script: UserScript) {
+    if script.built_in {
+        open_preview_script_dialog(script);
+        return;
+    }
     script_editor_sig().set(ScriptEditorState(Some(ScriptEditorTarget::Edit(Box::new(
         script,
     )))));
@@ -826,6 +843,22 @@ pub fn set_farming_manual_app_dialog_open(open: bool) {
     farming_manual_app_dialog_sig().set(FarmingManualAppDialogState(open));
 }
 
+pub fn farming_summary_target() -> Option<FarmingSessionSummary> {
+    farming_summary_dialog_sig().get().0
+}
+
+pub fn close_farming_summary_dialog() {
+    farming_summary_dialog_sig().set(FarmingSummaryDialogState(None));
+}
+
+/// Seeds a completed farming summary directly in test mode for headless UI verification.
+#[doc(hidden)]
+pub fn seed_farming_summary_for_test(summary: FarmingSessionSummary) {
+    if summary.cards_dropped > 0 {
+        farming_summary_dialog_sig().set(FarmingSummaryDialogState(Some(summary)));
+    }
+}
+
 pub fn any_dialog_open() -> bool {
     about_open()
         || script_editor_target().is_some()
@@ -833,10 +866,15 @@ pub fn any_dialog_open() -> bool {
         || account_editor_target().is_some()
         || confirm_remove_account_target().is_some()
         || farming_manual_app_dialog_open()
+        || farming_summary_target().is_some()
 }
 
 /// Closes whichever modal dialog is currently topmost (wired to Escape shortcut).
 pub fn dismiss_top_dialog() -> bool {
+    if farming_summary_dialog_sig().get_untracked().0.is_some() {
+        close_farming_summary_dialog();
+        return true;
+    }
     if farming_manual_app_dialog_sig().get_untracked().0 {
         set_farming_manual_app_dialog_open(false);
         return true;
@@ -869,7 +907,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merge_scripts_preserves_builtin_edits_and_custom_scripts() {
+    fn merge_scripts_keeps_builtin_readonly_and_preserves_toggles_and_custom_scripts() {
         let mut edited = built_in_steam_scripts();
         edited[0].enabled = false;
         edited[0].source.push_str("\n// user-edited-line");
@@ -895,7 +933,10 @@ mod tests {
         assert_eq!(merged.len(), 4);
         assert!(!merged[0].enabled);
         assert!(merged[0].built_in);
-        assert!(merged[0].source.contains("// user-edited-line"));
+        assert!(
+            !merged[0].source.contains("// user-edited-line"),
+            "built-in script source must stay read-only and synced to canonical preset"
+        );
         assert!(!merged.iter().any(|s| s.id == "builtin-steamdb-links"));
         assert!(merged.iter().any(|s| s.id == "custom-test-1" && !s.built_in));
     }

@@ -194,11 +194,27 @@ fn script_row(script_sig: ReadSignal<crate::scripts::UserScript>) -> impl IntoEl
                         store::toggle_script(&id, next);
                     },
                 ))
-                .child(icon_action(
-                    IconKind::Subtle,
-                    icons::EDIT,
-                    "查看或编辑脚本源码",
-                    move || store::open_edit_script_dialog(script_sig.get_untracked()),
+                .child(when(
+                    move || script_sig.with(|s| s.built_in),
+                    move || {
+                        icon_action(
+                            IconKind::Subtle,
+                            icons::EYE,
+                            "预览内置脚本源码",
+                            move || store::open_preview_script_dialog(script_sig.get_untracked()),
+                        )
+                    },
+                ))
+                .child(when(
+                    move || !script_sig.with(|s| s.built_in),
+                    move || {
+                        icon_action(
+                            IconKind::Subtle,
+                            icons::EDIT,
+                            "编辑脚本源码",
+                            move || store::open_edit_script_dialog(script_sig.get_untracked()),
+                        )
+                    },
                 ))
                 .child(when(
                     move || !script_sig.with(|s| s.built_in),

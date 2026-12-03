@@ -63,7 +63,7 @@ fn header_banner() -> impl IntoElement {
             action_busy(
                 ButtonKind::Destructive,
                 "停止挂卡",
-                store::is_farming_busy,
+                store::is_farming_stopping,
                 store::stop_farming,
             )
         }))
@@ -156,7 +156,9 @@ fn tab_strip() -> impl IntoElement {
                     if snap.cards_dropped_session > 0 {
                         parts.push(format!("本次已掉 {} 张", snap.cards_dropped_session));
                     }
-                    if let Some(rem) = snap.next_check_secs {
+                    if snap.scanning {
+                        parts.push("正在复查掉卡…".to_owned());
+                    } else if let Some(rem) = snap.next_check_secs {
                         parts.push(format!("{rem}s 后复查"));
                     }
                     parts.join(" · ")

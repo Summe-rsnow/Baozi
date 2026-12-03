@@ -110,3 +110,32 @@ pub fn SeededAccountsTestApp() -> impl IntoElement {
     );
     root
 }
+
+/// Headless-test root component seeded with a completed card farming session summary
+/// (`cards_dropped > 0`) to verify the post-farming summary modal dialog.
+#[doc(hidden)]
+#[component]
+pub fn SeededFarmingSummaryTestApp() -> impl IntoElement {
+    let root = app_root(true);
+    store::seed_farming_summary_for_test(farming::FarmingSessionSummary {
+        session_id: 1,
+        cards_dropped: 4,
+        duration_secs: 3900,
+        remaining_cards: 2,
+        games_idled_count: 3,
+        dropped_games: vec![
+            farming::FarmingDroppedGame {
+                app_id: 730,
+                name: "Counter-Strike 2".into(),
+                cards_dropped: 3,
+            },
+            farming::FarmingDroppedGame {
+                app_id: 620,
+                name: "Portal 2".into(),
+                cards_dropped: 1,
+            },
+        ],
+        finish_reason: farming::FarmingFinishReason::AllCompleted,
+    });
+    root
+}

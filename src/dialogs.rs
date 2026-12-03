@@ -5,15 +5,17 @@
 //! - `account_editor_overlay`: Edit Steam account remark, preferred persona state & launch args
 //! - `confirm_remove_account_overlay`: Destructive confirmation for removing login record
 //! - `farming_manual_app_dialog_overlay`: Add custom Steam AppIDs for direct local idling
+//! - `farming_summary_dialog_overlay`: Post-session summary modal when dropped cards > 0
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::accounts::PersonaState;
+use crate::farming::{FarmingFinishReason, FarmingSessionSummary};
 use crate::store::{self, ScriptEditorTarget};
 use crate::ui::{
-    ButtonKind, ValueTone, action, action_sm, confirm_dialog, filter_chip, modal_dialog,
-    status_badge, text_field, textarea,
+    ButtonKind, ValueTone, action, action_sm, confirm_dialog, divider, filter_chip, icons,
+    modal_dialog, status_badge, text_field, textarea,
 };
 
 const NEW_SCRIPT_TEMPLATE: &str = r#"// ==UserScript==
@@ -60,44 +62,182 @@ pub fn script_editor_overlay() -> impl IntoElement {
 }
 
 fn script_editor_content(target: ScriptEditorTarget) -> impl IntoElement {
-    let (title, hint, existing_id, built_in, init_name, init_source) = match target {
-        ScriptEditorTarget::New => (
+    match target {
+        ScriptEditorTarget::Preview(script) => script_preview_content(*script).into_element(),
+        ScriptEditorTarget::New => script_editable_content(
             "新建 Steam 用户脚本",
             "可直接在上方自定义脚本名称，并在下方编写油猴脚本源码；保存后立即热生效。",
             None,
-            false,
             String::new(),
             NEW_SCRIPT_TEMPLATE.to_owned(),
-        ),
-        ScriptEditorTarget::Import => (
+        )
+        .into_element(),
+        ScriptEditorTarget::Import => script_editable_content(
             "导入 .user.js 脚本",
             "粘贴完整的 Tampermonkey / Greasemonkey `.user.js` 源码，留空名称则自动读取 `@name`。",
             None,
-            false,
             String::new(),
             String::new(),
-        ),
+        )
+        .into_element(),
         ScriptEditorTarget::Edit(s) => {
             let s = *s;
-            (
-                if s.built_in {
-                    "查看内置 Steam 脚本源码"
-                } else {
-                    "编辑自定义脚本源码"
-                },
-                if s.built_in {
-                    "内置预设脚本可直接查看与复制；如需定制，请修改源码或新建自定义脚本。"
-                } else {
-                    "修改名称或源码并保存后立即热生效，刷新 Steam 页面即可应用。"
-                },
-                Some(s.id),
-                s.built_in,
-                s.name,
-                s.source,
-            )
+            if s.built_in {
+                script_preview_content(s).into_element()
+            } else {
+                script_editable_content(
+                    "编辑自定义脚本源码",
+                    "修改名称或源码并保存后立即热生效，刷新 Steam 页面即可应用。",
+                    Some(s.id),
+                    s.name,
+                    s.source,
+                )
+                .into_element()
+            }
         }
+    }
+}
+
+fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElement {
+    let source_for_copy = script.source.clone();
+    let has_description = !script.description.is_empty();
+    let description = script.description;
+    let meta_line = if script.author.is_empty() {
+        format!("v{}", script.version)
+    } else {
+        format!("v{} · {}", script.version, script.author)
+    };
+    let matches_line = if script.matches.is_empty() {
+        "未声明 @match".to_owned()
+    } else {
+        script.matches.join(", ")
     };
 
+    modal_dialog(
+        620.0,
+        store::close_script_editor,
+        view()
+            .gap_3()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text("预览内置脚本")
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(status_badge("只读预览", ValueTone::Info)),
+                    )
+                    .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
+                        drop(set_clipboard(source_for_copy.clone()));
+                        store::notices().notify_ok("已复制内置脚本源码");
+                    })),
+            )
+            .child(
+                text("内置预设脚本仅支持只读预览与复制；如需自定义修改，可复制源码后新建自定义脚本。")
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .px_3p5()
+                    .py_2p5()
+                    .gap_1()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().muted)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                text(script.name)
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(
+                                text(meta_line)
+                                    .text_xs()
+                                    .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child(when(
+                        move || has_description,
+                        move || {
+                            text(description.clone())
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground)
+                        },
+                    ))
+                    .child(
+                        text(format!("匹配规则：{matches_line}"))
+                            .text_xs()
+                            .font_family(crate::ui::mono_font)
+                            .text_color(move || theme().muted_foreground),
+                    ),
+            )
+            .child(
+                view()
+                    .gap_1()
+                    .child(field_label("脚本源码（只读）"))
+                    .child(
+                        view()
+                            .w_full()
+                            .h(px(280.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(move || crate::ui::color("terminal-border"))
+                            .bg(move || crate::ui::color("terminal"))
+                            .overflow_hidden()
+                            .child(
+                                scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                    view().w_full().p_3().child(
+                                        text(script.source)
+                                            .text_xs()
+                                            .font_family(crate::ui::mono_font)
+                                            .text_color(move || {
+                                                crate::ui::color("terminal-foreground")
+                                            }),
+                                    ),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(action(
+                        ButtonKind::Primary,
+                        "关闭",
+                        store::close_script_editor,
+                    )),
+            ),
+    )
+}
+
+fn script_editable_content(
+    title: &'static str,
+    hint: &'static str,
+    existing_id: Option<String>,
+    init_name: String,
+    init_source: String,
+) -> impl IntoElement {
     let name_sig = signal(init_name);
     let source_sig = signal(init_source);
     let error_sig = signal(Option::<String>::None);
@@ -114,20 +254,10 @@ fn script_editor_content(target: ScriptEditorTarget) -> impl IntoElement {
                     .justify_between()
                     .gap_2()
                     .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text(title)
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(when(
-                                move || built_in,
-                                || status_badge("内置预设", ValueTone::Info),
-                            )),
+                        text(title)
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
                     )
                     .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
                         drop(set_clipboard(source_sig.get_untracked()));
@@ -190,7 +320,7 @@ fn script_editor_content(target: ScriptEditorTarget) -> impl IntoElement {
                             &source_sig.get_untracked(),
                             Some(custom_name.as_str()),
                             existing_id.clone(),
-                            built_in,
+                            false,
                         ) {
                             Ok(()) => store::close_script_editor(),
                             Err(err) => error_sig.set(Some(err)),
@@ -420,6 +550,223 @@ pub fn farming_manual_app_dialog_overlay() -> impl IntoElement {
         )
         .into_element()
     })
+}
+
+/// Summary dialog shown after card farming ends whenever at least 1 card dropped.
+pub fn farming_summary_dialog_overlay() -> impl IntoElement {
+    when(
+        move || store::farming_summary_target().is_some(),
+        || {
+            let Some(summary) = store::farming_summary_target() else {
+                return view().into_element();
+            };
+            farming_summary_content(summary).into_element()
+        },
+    )
+}
+
+fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
+    let reason_tone = match summary.finish_reason {
+        FarmingFinishReason::AllCompleted => ValueTone::Ok,
+        FarmingFinishReason::StoppedByUser => ValueTone::Info,
+        FarmingFinishReason::SteamExited => ValueTone::Warn,
+    };
+    let duration_label = format_duration_zh(summary.duration_secs);
+    let dropped_games = summary.dropped_games;
+    let has_breakdown = !dropped_games.is_empty();
+    let dropped_games_count = dropped_games.len();
+
+    modal_dialog(
+        460.0,
+        store::close_farming_summary_dialog,
+        view()
+            .gap_3p5()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                view()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(8.0))
+                                    .bg(move || theme().accent)
+                                    .child(icons::svg_icon(icons::CHECK, 17.0, move || {
+                                        theme().primary
+                                    })),
+                            )
+                            .child(
+                                text("挂卡结束总结")
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            ),
+                    )
+                    .child(status_badge(
+                        summary.finish_reason.badge_label_zh(),
+                        reason_tone,
+                    )),
+            )
+            .child(
+                text(summary.finish_reason.description_zh())
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .gap_2p5()
+                    .child(summary_metric_tile(
+                        "本次掉落卡牌",
+                        format!("+{} 张", summary.cards_dropped),
+                        true,
+                    ))
+                    .child(summary_metric_tile("挂卡耗时", duration_label, false))
+                    .child(summary_metric_tile(
+                        "队列剩余",
+                        format!("{} 张", summary.remaining_cards),
+                        false,
+                    )),
+            )
+            .child(when(
+                move || has_breakdown,
+                move || {
+                    view()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(field_label("掉落明细"))
+                                .child(
+                                    text(format!("共 {dropped_games_count} 款游戏掉卡"))
+                                        .text_xs()
+                                        .tabular_nums()
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .w_full()
+                                .max_h(px(190.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .bg(move || theme().background)
+                                .overflow_hidden()
+                                .child(
+                                    scroll().w_full().child(
+                                        view().w_full().children(
+                                            dropped_games.iter().enumerate().map(|(idx, g)| {
+                                                let name = g.name.clone();
+                                                let count = g.cards_dropped;
+                                                view()
+                                                    .w_full()
+                                                    .child(when(move || idx > 0, divider))
+                                                    .child(
+                                                        view()
+                                                            .w_full()
+                                                            .px_3()
+                                                            .py_2()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_2()
+                                                            .child(
+                                                                text(name)
+                                                                    .flex_1()
+                                                                    .min_w(px(0.0))
+                                                                    .text_xs()
+                                                                    .number_of_lines(1)
+                                                                    .text_color(move || {
+                                                                        theme().foreground
+                                                                    }),
+                                                            )
+                                                            .child(status_badge(
+                                                                format!("+{count} 张"),
+                                                                ValueTone::Ok,
+                                                            )),
+                                                    )
+                                            }),
+                                        ),
+                                    ),
+                                ),
+                        )
+                },
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(action(
+                        ButtonKind::Primary,
+                        "知道了",
+                        store::close_farming_summary_dialog,
+                    )),
+            ),
+    )
+}
+
+fn summary_metric_tile(
+    label: &'static str,
+    value: String,
+    emphasize: bool,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .px_3()
+        .py_2p5()
+        .gap_1()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().muted)
+        .child(
+            text(label)
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(value)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || {
+                    if emphasize {
+                        theme().primary
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+}
+
+fn format_duration_zh(total_secs: u64) -> String {
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours} 小时 {mins} 分")
+    } else if mins > 0 {
+        format!("{mins} 分 {secs} 秒")
+    } else {
+        format!("{secs} 秒")
+    }
 }
 
 fn field_label(label: &'static str) -> impl IntoElement {

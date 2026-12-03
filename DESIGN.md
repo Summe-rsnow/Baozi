@@ -35,7 +35,7 @@ All presentation code in `src/` consumes colors strictly via `nsh_base::theme()`
 - **Window Model v2 (`bento::shell::desktop_window`)**:
   - `window().id("main")` with `920×620` minimum bounds, `44px` hidden native title bar, `close_on_press = false`, automatic `on_reopen` restore/focus for `singleInstance: true`, and `register_quit_cleanup` restoring Hosts/SystemProxy and stopping local card-farming workers cleanly on quit.
 - **Title Bar (`44px` via `bento::shell::title_bar_shell`)**:
-  - **Left**: Clickable Baozi brand lockup + `v1.0.0` pill (opens About & Update Checker dialog).
+  - **Left**: Clickable Baozi brand lockup + `v1.0.1` pill (opens About & Update Checker dialog).
   - **Center**: Calm drag area; surfaces a quiet `加速中` badge only while acceleration is actively running.
   - **Right**: `System / Light / Dark` segmented appearance switcher + native window controls.
 - **Left Navigation Rail (`76px` via `ui::nav_rail_item`)**:
@@ -50,8 +50,8 @@ All presentation code in `src/` consumes colors strictly via `nsh_base::theme()`
 - **Five Feature Screens**:
   1. **账号切换 (`views/accounts.rs`)**: `+ 登录新账号`, `刷新`, `...` menu, lightweight search + Steam status toolbar, and a responsive portrait avatar card grid (`166px` cards with `144×144` cached local Steam avatars, `上次登录` badge, and direct pointer drag-and-drop card reordering with persisted custom order).
   2. **网络加速 (`views/accelerator.rs`)**: Primary `一键加速` / `停止加速` CTA, `加速设置` dropdown (proxy mode & Root CA actions), conditional 1-line Root CA notice bar (hidden once trusted), quiet single-line mode status strip, and a single collapsible `Steam 服务` card with master checkbox + 6 minimal default service toggle rows (no proxy log tab, URLs, or complex rule editors).
-  3. **脚本配置 (`views/scripts.rs`)**: Global injection switch, primary `新建脚本` (with custom script name input), `...` menu (`导入 .user.js…`, `恢复内置预设`), compact search bar, and a single flat grouped list card with 3 Baozi-authored built-in scripts (`Steam 跳过年龄验证`, `Steam 创意工坊大图修复`, `Steam 自动探索队列`).
-  4. **自动挂卡 (`views/farming.rs`)**: Native zero-ASF card farmer using local `steamclient64.dll` IPC (`baozi-idler`), gated on local Steam running (`等待 Steam 运行` / `开始挂卡`), zero manual cookie/session clutter, `添加游戏` AppID button, underline tabs (`待挂卡队列` / `运行日志`) with flat game rows and `virtual_list` logs.
+  3. **脚本配置 (`views/scripts.rs`)**: Global injection switch, primary `新建脚本` (with custom script name input), `...` menu (`导入 .user.js…`, `恢复内置预设`), compact search bar, and a single flat grouped list card with 3 read-only Baozi-authored built-in scripts (`Steam 跳过年龄验证`, `Steam 创意工坊大图修复`, `Steam 自动探索队列`) displaying an `EYE` preview action, while custom scripts remain editable (`EDIT`).
+  4. **自动挂卡 (`views/farming.rs`)**: Native zero-ASF card farmer using local `steamclient64.dll` IPC (`baozi-idler`) with periodic `Steam_BGetCallback` pumping and cancellable badge scans, gated on local Steam running (`等待 Steam 运行` / `开始挂卡`), zero manual cookie/session clutter, `添加游戏` AppID button, underline tabs (`待挂卡队列` / `运行日志`), and an automatic post-farming summary modal (`farming_summary_dialog_overlay`) whenever at least 1 card dropped.
   5. **设置 (`views/settings.rs`)**: Centered max-width `780px` grouped cards for General/Startup, Steam & Proxy Advanced Settings, Native Card Farming Settings, and About/Updates.
 
 ---
@@ -73,7 +73,7 @@ All presentation code in `src/` consumes colors strictly via `nsh_base::theme()`
 | **脚本配置 View** | Global & per-script toggles, row hover wash, `...` menu | `toggle_switch` (`fast`), `styled_menu` (`instant`) | Instant swap | [x] Headless |
 | **自动挂卡 View** | Underline tab switch (`待挂卡队列`/`运行日志`), game row hover wash, `...` menu, `virtual_list` logs | `ui::underline_tab` (`fast`), `styled_menu` (`instant`), `virtual_list` | Instant swap | [x] Headless |
 | **设置 View** | Close behavior, theme & farming strategy segmented switchers, autostart/advanced toggles | `segmented_text_item` (`fast`), `toggle_switch` (`fast`) | Instant swap | [x] Headless |
-| **Modal Dialogs (6 + Confirm Close)** | Open entrance & Escape/backdrop dismiss | `bento::ui::modal_dialog` (`MotionPreset::FadeInUp`, `slow`) | Instant appear/disappear | [x] Headless |
+| **Modal Dialogs (7 + Confirm Close)** | Open entrance & Escape/backdrop dismiss (incl. read-only script preview & post-farming summary) | `bento::ui::modal_dialog` (`MotionPreset::FadeInUp`, `slow`) | Instant appear/disappear | [x] Headless |
 | **Floating Notice Toast** | Appearance & 3s/6s auto-dismiss | `bento::shell::NoticeCenter` | Instant appear/dismiss | [x] Headless |
 
 ---

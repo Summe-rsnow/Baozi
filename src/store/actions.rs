@@ -24,11 +24,12 @@ use crate::scripts::{apply_custom_name_to_source, built_in_steam_scripts, parse_
 
 use super::{
     AccelBusyState, AccountAvatarsState, AccountOrderState, AccountsBusyState, CertStatusState,
-    FarmingBusyState, FarmingLogsState, FarmingSnapshotState, LastLoggedInAccountState,
-    ProxyStatsState, SteamAccountsState, SteamEnvState, SteamPathOverrideState, UpdateStatusState,
-    accel_busy_sig, accel_config_sig, account_avatars_sig, account_order_sig,
-    account_overrides_sig, accounts_busy_sig, cert_status_sig, ensure_engine, ensure_farmer,
-    farming_busy_sig, farming_logs_sig, farming_settings_sig, farming_snapshot_sig,
+    FarmingBusyState, FarmingLogsState, FarmingSnapshotState, FarmingStoppingState,
+    FarmingSummaryDialogState, LastLoggedInAccountState, ProxyStatsState, SteamAccountsState,
+    SteamEnvState, SteamPathOverrideState, UpdateStatusState, accel_busy_sig, accel_config_sig,
+    account_avatars_sig, account_order_sig, account_overrides_sig, accounts_busy_sig,
+    cert_status_sig, ensure_engine, ensure_farmer, farming_busy_sig, farming_logs_sig,
+    farming_settings_sig, farming_snapshot_sig, farming_stopping_sig, farming_summary_dialog_sig,
     last_logged_in_account_sig, notices, persist_prefs, proxy_stats_sig, scripts_sig,
     steam_accounts_sig, steam_env_sig, steam_path_override_sig, test_mode_sig, update_status_sig,
 };
@@ -97,6 +98,11 @@ fn poll_farming_snapshot() {
     let farmer = ensure_farmer();
     farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
     farming_logs_sig().set(FarmingLogsState(farmer.recent_logs()));
+    if let Some(summary) = farmer.take_completed_summary()
+        && summary.cards_dropped > 0
+    {
+        farming_summary_dialog_sig().set(FarmingSummaryDialogState(Some(summary)));
+    }
 }
 
 /// Deterministically stops the Steam accelerator (restoring Hosts / System Proxy)
@@ -353,11 +359,20 @@ pub fn save_script_from_source_with_name(
     existing_id: Option<String>,
     built_in: bool,
 ) -> Result<(), String> {
+    let targets_builtin = built_in
+        || existing_id.as_deref().is_some_and(|id| {
+            scripts_sig()
+                .with_untracked(|list| list.0.iter().any(|s| s.id == id && s.built_in))
+        });
+    if targets_builtin {
+        return Err("内置预设脚本仅支持只读预览；如需自定义修改，请复制源码后新建脚本".to_owned());
+    }
+
     let effective_source = match custom_name {
         Some(name) if !name.trim().is_empty() => apply_custom_name_to_source(source, name),
         _ => source.to_string(),
     };
-    let mut parsed = parse_userscript(&effective_source, existing_id.clone(), built_in)?;
+    let mut parsed = parse_userscript(&effective_source, existing_id.clone(), false)?;
     let mut updated = false;
     scripts_sig().update(|list| {
         if let Some(id) = existing_id.as_deref()
@@ -715,17 +730,19 @@ pub fn start_farming() {
 }
 
 pub fn stop_farming() {
-    if farming_busy_sig().get_untracked().0 {
+    if farming_stopping_sig().get_untracked().0 {
         return;
     }
     let farmer = ensure_farmer();
-    farming_busy_sig().set(FarmingBusyState(true));
+    farming_stopping_sig().set(FarmingStoppingState(true));
     spawn(async move {
         let farmer_bg = farmer.clone();
         let _ = blocking(move || farmer_bg.stop()).await;
-        farming_busy_sig().set(FarmingBusyState(false));
+        farming_stopping_sig().set(FarmingStoppingState(false));
         poll_farming_snapshot();
-        notices().notify_info("已停止全部本地挂卡进程");
+        if farming_summary_dialog_sig().get_untracked().0.is_none() {
+            notices().notify_info("已停止全部本地挂卡进程");
+        }
     });
 }
 

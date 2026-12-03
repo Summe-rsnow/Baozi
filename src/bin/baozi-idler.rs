@@ -22,6 +22,10 @@ mod win_steam {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Duration;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -36,6 +40,12 @@ mod win_steam {
     type BReleaseSteamPipeFn = unsafe extern "system" fn(*mut c_void, i32) -> u8;
     type ConnectToGlobalUserFn = unsafe extern "system" fn(*mut c_void, i32) -> i32;
     type ReleaseUserFn = unsafe extern "system" fn(*mut c_void, i32, i32);
+    type BGetCallbackFn = unsafe extern "C" fn(i32, *mut RawCallbackMsg) -> u8;
+    type FreeLastCallbackFn = unsafe extern "C" fn(i32);
+
+    /// Oversized 8-byte aligned buffer for Steam's `CallbackMsg_t` (24 bytes on Win64).
+    #[repr(C, align(8))]
+    struct RawCallbackMsg([u8; 64]);
 
     fn to_wide_null(path: &Path) -> Vec<u16> {
         path.as_os_str()
@@ -50,6 +60,8 @@ mod win_steam {
         vtable: *const *const c_void,
         pipe: i32,
         user: i32,
+        pump_stop: Arc<AtomicBool>,
+        pump_handle: Option<thread::JoinHandle<()>>,
     }
 
     impl SteamClientSession {
@@ -125,12 +137,50 @@ mod win_steam {
                     );
                 }
 
+                // Periodically drain Steam IPC callbacks so the pipe stays healthy during
+                // long multi-game idling sessions.
+                let pump_stop = Arc::new(AtomicBool::new(false));
+                let get_cb_ptr = GetProcAddress(module, c"Steam_BGetCallback".as_ptr().cast::<u8>());
+                let free_cb_ptr =
+                    GetProcAddress(module, c"Steam_FreeLastCallback".as_ptr().cast::<u8>());
+                let pump_handle = if !get_cb_ptr.is_null() && !free_cb_ptr.is_null() {
+                    let get_cb: BGetCallbackFn = std::mem::transmute(get_cb_ptr);
+                    let free_cb: FreeLastCallbackFn = std::mem::transmute(free_cb_ptr);
+                    let stop_bg = Arc::clone(&pump_stop);
+                    thread::Builder::new()
+                        .name("baozi-steam-cb".to_string())
+                        .spawn(move || {
+                            while !stop_bg.load(Ordering::Relaxed) {
+                                let mut msg = RawCallbackMsg([0u8; 64]);
+                                let mut drained = 0usize;
+                                while !stop_bg.load(Ordering::Relaxed) && drained < 32 {
+                                    if get_cb(pipe, &mut msg) == 0 {
+                                        break;
+                                    }
+                                    free_cb(pipe);
+                                    drained += 1;
+                                }
+                                for _ in 0..5 {
+                                    if stop_bg.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    thread::sleep(Duration::from_millis(100));
+                                }
+                            }
+                        })
+                        .ok()
+                } else {
+                    None
+                };
+
                 Ok(Self {
                     module,
                     client,
                     vtable,
                     pipe,
                     user,
+                    pump_stop,
+                    pump_handle,
                 })
             }
         }
@@ -138,6 +188,10 @@ mod win_steam {
 
     impl Drop for SteamClientSession {
         fn drop(&mut self) {
+            self.pump_stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.pump_handle.take() {
+                let _ = handle.join();
+            }
             unsafe {
                 if !self.vtable.is_null() && !self.client.is_null() {
                     let release_pipe: BReleaseSteamPipeFn =

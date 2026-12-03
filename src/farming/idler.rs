@@ -9,9 +9,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -27,6 +28,7 @@ const FALLBACK_CS_IDLER_SOURCE: &str = r#"
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 internal static class BaoziIdler
 {
@@ -57,6 +59,13 @@ internal static class BaoziIdler
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void ReleaseUserFn(IntPtr client, int pipe, int user);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private delegate bool BGetCallbackFn(int pipe, IntPtr callbackMsg);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FreeLastCallbackFn(int pipe);
 
     private static int Main(string[] args)
     {
@@ -142,6 +151,46 @@ internal static class BaoziIdler
         Console.Out.WriteLine("READY " + appId);
         Console.Out.Flush();
 
+        volatile bool stopPump = false;
+        Thread pumpThread = null;
+        IntPtr getCbProc = GetProcAddress(mod, "Steam_BGetCallback");
+        IntPtr freeCbProc = GetProcAddress(mod, "Steam_FreeLastCallback");
+        if (getCbProc != IntPtr.Zero && freeCbProc != IntPtr.Zero)
+        {
+            var getCb = (BGetCallbackFn)Marshal.GetDelegateForFunctionPointer(getCbProc, typeof(BGetCallbackFn));
+            var freeCb = (FreeLastCallbackFn)Marshal.GetDelegateForFunctionPointer(freeCbProc, typeof(FreeLastCallbackFn));
+            pumpThread = new Thread(() =>
+            {
+                IntPtr msgBuf = Marshal.AllocHGlobal(64);
+                try
+                {
+                    while (!stopPump)
+                    {
+                        try
+                        {
+                            int drained = 0;
+                            while (!stopPump && drained < 32 && getCb(pipe, msgBuf))
+                            {
+                                freeCb(pipe);
+                                drained++;
+                            }
+                        }
+                        catch { break; }
+                        for (int i = 0; i < 5 && !stopPump; i++)
+                        {
+                            Thread.Sleep(100);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(msgBuf);
+                }
+            });
+            pumpThread.IsBackground = true;
+            pumpThread.Start();
+        }
+
         try
         {
             string line;
@@ -153,6 +202,11 @@ internal static class BaoziIdler
         catch { }
         finally
         {
+            stopPump = true;
+            if (pumpThread != null)
+            {
+                try { pumpThread.Join(1000); } catch { }
+            }
             try { releaseUser(client, pipe, user); } catch { }
             try { releasePipe(client, pipe); } catch { }
             try { FreeLibrary(mod); } catch { }
@@ -218,6 +272,14 @@ impl RunningIdler {
     }
 }
 
+/// Outcome of reconciling desired AppIDs against live idler worker processes.
+#[derive(Debug, Default)]
+pub struct SyncAppsReport {
+    pub started: Vec<u32>,
+    pub stopped: Vec<u32>,
+    pub failed: Vec<(u32, String)>,
+}
+
 /// Manages active lightweight Steam game-idling worker processes.
 #[derive(Default)]
 pub struct IdlerPool {
@@ -231,15 +293,16 @@ impl IdlerPool {
         }
     }
 
-    /// Returns the sorted list of AppIDs whose worker process is still alive.
-    pub fn running_app_ids(&mut self) -> Vec<u32> {
+    /// Returns `(alive_ids, newly_exited_ids)` after pruning any dead worker processes.
+    pub fn poll_running_app_ids(&mut self) -> (Vec<u32>, Vec<u32>) {
         let mut dead = Vec::new();
         for (&app_id, worker) in &mut self.workers {
             if !worker.is_alive() {
                 dead.push(app_id);
             }
         }
-        for app_id in dead {
+        dead.sort_unstable();
+        for &app_id in &dead {
             if let Some(mut w) = self.workers.remove(&app_id) {
                 let _ = fs::remove_dir_all(&w.work_dir);
                 let _ = w.child.wait();
@@ -247,18 +310,24 @@ impl IdlerPool {
         }
         let mut ids: Vec<u32> = self.workers.keys().copied().collect();
         ids.sort_unstable();
-        ids
+        (ids, dead)
     }
 
-    /// Reconciles active worker processes to match `desired_app_ids`.
-    /// Returns `(started_ids, stopped_ids)`.
+    /// Returns the sorted list of AppIDs whose worker process is still alive.
+    pub fn running_app_ids(&mut self) -> Vec<u32> {
+        self.poll_running_app_ids().0
+    }
+
+    /// Reconciles active worker processes to match `desired_app_ids` without aborting
+    /// the whole batch if one app fails transiently. Honors `stop_flag` promptly.
     pub fn sync_apps(
         &mut self,
         desired_app_ids: &[u32],
         steam_dir: Option<&Path>,
-    ) -> Result<(Vec<u32>, Vec<u32>), String> {
+        stop_flag: &AtomicBool,
+    ) -> Result<SyncAppsReport, String> {
         let desired_set: HashSet<u32> = desired_app_ids.iter().copied().collect();
-        let mut stopped = Vec::new();
+        let mut report = SyncAppsReport::default();
 
         // 1. Stop workers no longer desired (or dead)
         let current_ids: Vec<u32> = self.workers.keys().copied().collect();
@@ -272,30 +341,54 @@ impl IdlerPool {
                 && let Some(mut w) = self.workers.remove(&app_id)
             {
                 w.stop();
-                stopped.push(app_id);
+                report.stopped.push(app_id);
             }
         }
 
-        if desired_app_ids.is_empty() {
-            return Ok((Vec::new(), stopped));
+        if desired_app_ids.is_empty() || stop_flag.load(Ordering::Relaxed) {
+            return Ok(report);
         }
 
         // 2. Locate or compile the worker executable once
         let worker_exe = resolve_or_build_worker_exe()?;
         let effective_steam_dir = detect_active_steam_client_dir(steam_dir);
 
-        // 3. Start missing desired workers
-        let mut started = Vec::new();
+        // 3. Start missing desired workers with a gentle stagger to keep Steam IPC stable
+        let mut spawned_any = false;
         for &app_id in desired_app_ids {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
             if self.workers.contains_key(&app_id) {
                 continue;
             }
-            let worker = spawn_idler_worker(&worker_exe, app_id, effective_steam_dir.as_deref())?;
-            self.workers.insert(app_id, worker);
-            started.push(app_id);
+            if spawned_any {
+                thread::sleep(Duration::from_millis(120));
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            spawned_any = true;
+            match spawn_idler_worker(
+                &worker_exe,
+                app_id,
+                effective_steam_dir.as_deref(),
+                stop_flag,
+            ) {
+                Ok(worker) => {
+                    self.workers.insert(app_id, worker);
+                    report.started.push(app_id);
+                }
+                Err(err) => {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    report.failed.push((app_id, err));
+                }
+            }
         }
 
-        Ok((started, stopped))
+        Ok(report)
     }
 
     /// Gracefully stops all active idler workers.
@@ -357,10 +450,11 @@ fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
         let cache_dir = worker_cache_dir();
         fs::create_dir_all(&cache_dir)
             .map_err(|e| format!("无法创建挂卡工作目录 ({}): {e}", cache_dir.display()))?;
-        let cached_exe = cache_dir.join("baozi-idler-v1.exe");
+        let cached_exe = cache_dir.join("baozi-idler-v2.exe");
         if cached_exe.exists() {
             return Ok(cached_exe);
         }
+        let _ = fs::remove_file(cache_dir.join("baozi-idler-v1.exe"));
 
         let csc_candidates = [
             PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
@@ -373,7 +467,7 @@ fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
             );
         };
 
-        let cs_path = cache_dir.join("baozi-idler-v1.cs");
+        let cs_path = cache_dir.join("baozi-idler-v2.cs");
         fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE)
             .map_err(|e| format!("写入挂卡辅助源码失败：{e}"))?;
 
@@ -419,6 +513,7 @@ fn spawn_idler_worker(
     worker_exe: &Path,
     app_id: u32,
     steam_dir: Option<&Path>,
+    stop_flag: &AtomicBool,
 ) -> Result<RunningIdler, String> {
     let work_dir = std::env::temp_dir().join(format!(
         "baozi-idle-{}-{}",
@@ -453,13 +548,25 @@ fn spawn_idler_worker(
 
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
 
+    // Drain stdout and stderr until EOF so steamclient64.dll diagnostic writes never
+    // stall on a full pipe or encounter broken-pipe errors during long sessions.
     if let Some(out) = stdout {
         let tx_out = tx.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(out);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() && line.trim().starts_with("READY ") {
-                let _ = tx_out.send(Ok(()));
+            let mut signaled = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if !signaled && line.trim().starts_with("READY ") {
+                            signaled = true;
+                            let _ = tx_out.send(Ok(()));
+                        }
+                    }
+                }
             }
         });
     }
@@ -467,29 +574,37 @@ fn spawn_idler_worker(
         thread::spawn(move || {
             let mut reader = BufReader::new(err);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    let msg = trimmed.strip_prefix("ERR ").unwrap_or(trimmed).to_string();
-                    let _ = tx.send(Err(msg));
+            let mut signaled = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if !signaled {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                signaled = true;
+                                let msg =
+                                    trimmed.strip_prefix("ERR ").unwrap_or(trimmed).to_string();
+                                let _ = tx.send(Err(msg));
+                            }
+                        }
+                    }
                 }
             }
         });
     }
 
-    match rx.recv_timeout(Duration::from_secs(6)) {
-        Ok(Ok(())) => Ok(RunningIdler {
-            child,
-            stdin,
-            work_dir,
-        }),
-        Ok(Err(err_msg)) => {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_dir_all(&work_dir);
-            Err(err_msg)
+            return Err("挂卡已停止".to_string());
         }
-        Err(_) => {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             if let Ok(Some(status)) = child.try_wait() {
                 let _ = fs::remove_dir_all(&work_dir);
                 return Err(format!(
@@ -499,7 +614,37 @@ fn spawn_idler_worker(
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_dir_all(&work_dir);
-            Err("连接本地 Steam 客户端超时，请确认 Steam 正在运行且已登录账号".to_string())
+            return Err("连接本地 Steam 客户端超时，请确认 Steam 正在运行且已登录账号".to_string());
+        }
+        let step = remaining.min(Duration::from_millis(100));
+        match rx.recv_timeout(step) {
+            Ok(Ok(())) => {
+                return Ok(RunningIdler {
+                    child,
+                    stdin,
+                    work_dir,
+                });
+            }
+            Ok(Err(err_msg)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_dir_all(&work_dir);
+                return Err(err_msg);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(Some(status)) = child.try_wait() {
+                    let _ = fs::remove_dir_all(&work_dir);
+                    return Err(format!(
+                        "挂卡进程意外退出（exit {status}），请确认本地 Steam 已登录"
+                    ));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_dir_all(&work_dir);
+                return Err("挂卡进程提前关闭输出通道，请确认本地 Steam 已登录".to_string());
+            }
         }
     }
 }

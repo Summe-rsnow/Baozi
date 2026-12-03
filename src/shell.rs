@@ -123,6 +123,7 @@ pub fn screen() -> impl IntoElement {
         .child(dialogs::account_editor_overlay())
         .child(dialogs::confirm_remove_account_overlay())
         .child(dialogs::farming_manual_app_dialog_overlay())
+        .child(dialogs::farming_summary_dialog_overlay())
         .child(dialogs::about_dialog_overlay())
         .child(when(
             move || close_confirm_open.get(),
