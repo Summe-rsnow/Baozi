@@ -74,10 +74,16 @@ fn header_banner() -> impl IntoElement {
             store::is_farming_busy,
             || store::set_farming_manual_app_dialog_open(true),
         ))
+        .child(action_with_icon(
+            ButtonKind::Secondary,
+            icons::REFRESH,
+            "刷新",
+            move || store::is_farming_busy() || store::farming_snapshot().scanning,
+            store::scan_farming_badges,
+        ))
         .child(
             styled_menu()
                 .trigger(more_menu_trigger("更多挂卡操作"))
-                .child(styled_menu_item("刷新掉卡队列", store::scan_farming_badges))
                 .child(styled_menu_item("挂卡策略设置…", || {
                     store::set_route(Route::Settings);
                 })),

@@ -1,5 +1,5 @@
 //! View 3 — 脚本配置：
-//! - 统一开放式页面头：图标 + 标题/简介 + 全局注入开关 + 新建脚本 + `...` 菜单（导入 / 恢复预设）
+//! - 统一开放式页面头：图标 + 标题/简介 + 全局注入开关 + 新建脚本 + 导入脚本
 //! - 轻量搜索栏 + 单一平铺分组卡片，彻底移除冗余标签云与多层嵌套卡片
 
 use nsh_base::theme;
@@ -8,8 +8,7 @@ use nsh_core::prelude::*;
 use crate::store;
 use crate::ui::{
     ButtonKind, IconKind, action_with_icon, card, destructive_menu_item, divider, empty_state,
-    icon_action, icons, more_menu_trigger, page_banner, search_input, styled_menu,
-    styled_menu_item, toggle_switch,
+    icon_action, icons, more_menu_trigger, page_banner, search_input, styled_menu, toggle_switch,
 };
 
 pub fn scripts_view() -> impl IntoElement {
@@ -72,12 +71,13 @@ fn header_banner() -> impl IntoElement {
             || false,
             store::open_new_script_dialog,
         ))
-        .child(
-            styled_menu()
-                .trigger(more_menu_trigger("更多脚本操作"))
-                .child(styled_menu_item("导入 .user.js…", store::open_import_script_dialog))
-                .child(styled_menu_item("恢复内置预设", store::reset_builtin_scripts)),
-        );
+        .child(action_with_icon(
+            ButtonKind::Secondary,
+            icons::FOLDER_OPEN,
+            "导入脚本",
+            || false,
+            store::open_import_script_dialog,
+        ));
 
     page_banner(
         icons::FILE_CODE,

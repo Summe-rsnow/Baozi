@@ -65,11 +65,15 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     app.press("脚本配置")?;
     app.wait_for("全局脚本注入")?;
     assert!(app.shows("新建脚本"));
+    assert!(app.shows("导入脚本"));
+    assert!(!app.shows("恢复内置预设"));
     assert!(app.shows("Steam 跳过年龄验证"));
 
     // Route 4: 自动挂卡（无会话配置、无挂卡设置子页，Steam 未运行时禁止启动）
     app.press("自动挂卡")?;
     app.wait_for("等待 Steam 运行")?;
+    assert!(app.shows("添加游戏"));
+    assert!(app.shows("刷新"));
     assert!(app.shows("待挂卡队列"));
     assert!(app.shows("运行日志"));
     assert!(!app.shows("挂卡设置"));

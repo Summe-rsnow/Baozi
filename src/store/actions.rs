@@ -20,7 +20,7 @@ use crate::accounts::{
     load_accounts, login_new_account, remove_account_from_vdf, switch_account,
 };
 use crate::farming::FarmingStrategy;
-use crate::scripts::{apply_custom_name_to_source, built_in_steam_scripts, parse_userscript};
+use crate::scripts::{apply_custom_name_to_source, parse_userscript};
 
 use super::{
     AccelBusyState, AccountAvatarsState, AccountOrderState, AccountsBusyState, CertStatusState,
@@ -409,19 +409,6 @@ pub fn delete_script(id: &str) {
     sync_running_scripts();
     persist_prefs();
     notices().notify_info("已删除自定义脚本");
-}
-
-pub fn reset_builtin_scripts() {
-    let presets = built_in_steam_scripts();
-    scripts_sig().update(|list| {
-        let custom: Vec<_> = list.0.iter().filter(|s| !s.built_in).cloned().collect();
-        let mut next = presets;
-        next.extend(custom);
-        list.0 = next;
-    });
-    sync_running_scripts();
-    persist_prefs();
-    notices().notify_ok(format!("已恢复 {} 个内置 Steam 增强脚本预设", built_in_steam_scripts().len()));
 }
 
 // ---------------------------------------------------------------------------

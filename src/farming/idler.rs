@@ -67,6 +67,8 @@ internal static class BaoziIdler
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void FreeLastCallbackFn(int pipe);
 
+    private static volatile bool _stopPump;
+
     private static int Main(string[] args)
     {
         if (args.Length < 1)
@@ -151,7 +153,7 @@ internal static class BaoziIdler
         Console.Out.WriteLine("READY " + appId);
         Console.Out.Flush();
 
-        volatile bool stopPump = false;
+        _stopPump = false;
         Thread pumpThread = null;
         IntPtr getCbProc = GetProcAddress(mod, "Steam_BGetCallback");
         IntPtr freeCbProc = GetProcAddress(mod, "Steam_FreeLastCallback");
@@ -164,19 +166,19 @@ internal static class BaoziIdler
                 IntPtr msgBuf = Marshal.AllocHGlobal(64);
                 try
                 {
-                    while (!stopPump)
+                    while (!_stopPump)
                     {
                         try
                         {
                             int drained = 0;
-                            while (!stopPump && drained < 32 && getCb(pipe, msgBuf))
+                            while (!_stopPump && drained < 32 && getCb(pipe, msgBuf))
                             {
                                 freeCb(pipe);
                                 drained++;
                             }
                         }
                         catch { break; }
-                        for (int i = 0; i < 5 && !stopPump; i++)
+                        for (int i = 0; i < 5 && !_stopPump; i++)
                         {
                             Thread.Sleep(100);
                         }
@@ -202,7 +204,7 @@ internal static class BaoziIdler
         catch { }
         finally
         {
-            stopPump = true;
+            _stopPump = true;
             if (pumpThread != null)
             {
                 try { pumpThread.Join(1000); } catch { }
@@ -450,11 +452,12 @@ fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
         let cache_dir = worker_cache_dir();
         fs::create_dir_all(&cache_dir)
             .map_err(|e| format!("无法创建挂卡工作目录 ({}): {e}", cache_dir.display()))?;
-        let cached_exe = cache_dir.join("baozi-idler-v2.exe");
+        let cached_exe = cache_dir.join("baozi-idler-v3.exe");
         if cached_exe.exists() {
             return Ok(cached_exe);
         }
         let _ = fs::remove_file(cache_dir.join("baozi-idler-v1.exe"));
+        let _ = fs::remove_file(cache_dir.join("baozi-idler-v2.exe"));
 
         let csc_candidates = [
             PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
@@ -467,7 +470,7 @@ fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
             );
         };
 
-        let cs_path = cache_dir.join("baozi-idler-v2.cs");
+        let cs_path = cache_dir.join("baozi-idler-v3.cs");
         fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE)
             .map_err(|e| format!("写入挂卡辅助源码失败：{e}"))?;
 
@@ -487,7 +490,9 @@ fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
         let _ = fs::remove_file(&cs_path);
 
         if !output.status.success() || !cached_exe.exists() {
-            let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let detail = if !stdout.is_empty() { stdout } else { stderr };
             return Err(format!("构建本地挂卡辅助程序失败：{detail}"));
         }
         Ok(cached_exe)
@@ -646,5 +651,51 @@ fn spawn_idler_worker(
                 return Err("挂卡进程提前关闭输出通道，请确认本地 Steam 已登录".to_string());
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_cs_idler_compiles_with_windows_csc() {
+        let csc_candidates = [
+            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0\csc.exe"),
+        ];
+        let Some(csc) = csc_candidates.into_iter().find(|p| p.exists()) else {
+            return;
+        };
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "baozi-idler-csc-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&temp_dir);
+        let cs_path = temp_dir.join("baozi-idler-test.cs");
+        let exe_path = temp_dir.join("baozi-idler-test.exe");
+        fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE).expect("write fallback cs source");
+
+        let output = Command::new(&csc)
+            .args([
+                "/nologo",
+                "/target:winexe",
+                "/platform:x64",
+                "/optimize+",
+                &format!("/out:{}", exe_path.display()),
+                &cs_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("invoke csc.exe");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(
+            output.status.success(),
+            "csc.exe failed to compile FALLBACK_CS_IDLER_SOURCE:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
