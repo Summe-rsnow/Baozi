@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install nsh
+        shell: pwsh
+        env:
+          NSH_VERSION: v0.8.0
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:LOCALAPPDATA\nsh\bin\nsh.exe" --version
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y
+
+      - name: Package Windows installer
+        shell: pwsh
+        run: nsh package --target windows
+
+      - name: Customize Windows installer (admin, dir page, autostart cleanup)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc) {
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Inno Setup 6 (ISCC.exe) not found; cannot rebuild setup installer"
+          }
+
+          $uninstallCode = @'
+          procedure NshDeleteRunValueIfMatches(const ValueName, Exe: String);
+          var
+            Command: String;
+          begin
+            if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', ValueName, Command) then
+              Exit;
+            if (CompareText(NshProgram(Command), Exe) = 0)
+              or (CompareText(NshProgram(NshExpand(Command)), Exe) = 0) then
+              RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', ValueName);
+          end;
+
+          procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+          var
+            Exe: String;
+          begin
+            if CurUninstallStep <> usUninstall then
+              Exit;
+            Exe := ExpandConstant('{app}') + '\Baozi.exe';
+            NshDeleteRunValueIfMatches('com.xcmm.baozi', Exe);
+            NshDeleteRunValueIfMatches('Baozi', Exe);
+          end;
+          '@
+
+          $issFiles = @(Get-ChildItem ".nsh/out/*.iss")
+          if ($issFiles.Count -eq 0) {
+            throw "No .iss files found under .nsh/out/"
+          }
+
+          $issFiles | ForEach-Object {
+            $issContent = Get-Content $_.FullName -Raw
+            if ($issContent -notmatch '(?m)^PrivilegesRequired=lowest\r?$') {
+              throw "Expected PrivilegesRequired=lowest in $($_.FullName)"
+            }
+            if ($issContent -notmatch '(?m)^DisableDirPage=auto\r?$') {
+              throw "Expected DisableDirPage=auto in $($_.FullName)"
+            }
+            $uninstallPattern = '(?ms)^procedure CurUninstallStepChanged\(CurUninstallStep: TUninstallStep\);.*?^end;\s*$'
+            if ($issContent -notmatch $uninstallPattern) {
+              throw "Expected CurUninstallStepChanged procedure in $($_.FullName)"
+            }
+
+            $issContent = $issContent -replace '(?m)^PrivilegesRequired=lowest\r?$', "PrivilegesRequired=admin"
+            $issContent = $issContent -replace '(?m)^DisableDirPage=auto\r?$', "DisableDirPage=no"
+            $issContent = [regex]::Replace($issContent, $uninstallPattern, $uninstallCode)
+            Set-Content -Path $_.FullName -Value $issContent -Encoding UTF8
+
+            & $iscc "/O.nsh/out" $_.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC.exe failed for $($_.FullName) with exit code $LASTEXITCODE"
+            }
+          }
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            .nsh/out/*.exe
+            .nsh/out/*.zip
+          generate_release_notes: true

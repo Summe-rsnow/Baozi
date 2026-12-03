@@ -1,0 +1,112 @@
+//! Baozi: 轻量、原生的 Steam 加速、脚本注入、账号切换与原生挂卡工具
+
+pub mod accelerator;
+pub mod accounts;
+pub mod dialogs;
+pub mod farming;
+pub mod scripts;
+pub mod shell;
+pub mod store;
+pub mod ui;
+pub mod views;
+
+use bento::AppMeta;
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const APP_META: AppMeta = AppMeta {
+    name: "Baozi",
+    version: APP_VERSION,
+    tagline: "轻量、原生的 Steam 加速、脚本注入、账号切换与原生挂卡工具",
+    github_repo: "Summe-rsnow/Baozi",
+    license: "Apache-2.0",
+    brand_mark: |size| ui::icons::brand_mark(size).into_element(),
+};
+
+/// The app's UI set (`nsh.json` `"rust"`).
+#[native_module("baozi/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+fn app_root(test_mode: bool) -> impl IntoElement {
+    store::load(test_mode);
+
+    bento::shell::desktop_window(APP_META.name, 920.0, 620.0, 44.0, || {
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .text_color(move || theme().foreground)
+            .p_safe_area()
+            .child(shell::screen())
+    })
+}
+
+/// The application's root component (`nsh.json` `"root"`).
+#[component]
+pub fn App() -> impl IntoElement {
+    app_root(false)
+}
+
+/// Headless-test root component that skips OS registry, Hosts cleanup, certutil,
+/// and external process side effects while mounting the complete interactive UI.
+#[doc(hidden)]
+#[component]
+pub fn TestApp() -> impl IntoElement {
+    app_root(true)
+}
+
+/// Headless-test root component seeded with 3 Steam accounts for verifying
+/// drag-and-drop card reordering and the `上次登录` badge without disk VDF I/O.
+#[doc(hidden)]
+#[component]
+pub fn SeededAccountsTestApp() -> impl IntoElement {
+    let root = app_root(true);
+    store::seed_steam_accounts_for_test(
+        vec![
+            accounts::SteamAccount {
+                steam_id64: "76561198000000001".into(),
+                account_id32: 1,
+                account_name: "alpha_user".into(),
+                persona_name: "Alpha".into(),
+                remember_password: true,
+                most_recent: false,
+                wants_offline_mode: false,
+                timestamp: 1_710_000_001,
+                remark: String::new(),
+                custom_launch_args: String::new(),
+                preferred_state: accounts::PersonaState::Online,
+            },
+            accounts::SteamAccount {
+                steam_id64: "76561198000000002".into(),
+                account_id32: 2,
+                account_name: "beta_user".into(),
+                persona_name: "Beta".into(),
+                remember_password: true,
+                most_recent: true,
+                wants_offline_mode: false,
+                timestamp: 1_710_000_002,
+                remark: String::new(),
+                custom_launch_args: String::new(),
+                preferred_state: accounts::PersonaState::Online,
+            },
+            accounts::SteamAccount {
+                steam_id64: "76561198000000003".into(),
+                account_id32: 3,
+                account_name: "gamma_user".into(),
+                persona_name: "Gamma".into(),
+                remember_password: true,
+                most_recent: false,
+                wants_offline_mode: false,
+                timestamp: 1_710_000_003,
+                remark: String::new(),
+                custom_launch_args: String::new(),
+                preferred_state: accounts::PersonaState::Invisible,
+            },
+        ],
+        Some("76561198000000002".into()),
+    );
+    root
+}

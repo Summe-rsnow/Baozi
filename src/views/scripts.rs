@@ -1,0 +1,215 @@
+//! View 3 — 脚本配置：
+//! - 统一开放式页面头：图标 + 标题/简介 + 全局注入开关 + 新建脚本 + `...` 菜单（导入 / 恢复预设）
+//! - 轻量搜索栏 + 单一平铺分组卡片，彻底移除冗余标签云与多层嵌套卡片
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::store;
+use crate::ui::{
+    ButtonKind, IconKind, action_with_icon, card, destructive_menu_item, divider, empty_state,
+    icon_action, icons, more_menu_trigger, page_banner, search_input, styled_menu,
+    styled_menu_item, toggle_switch,
+};
+
+pub fn scripts_view() -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .px_6()
+        .py_5()
+        .gap_4()
+        .child(header_banner())
+        .child(toolbar())
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .w_full()
+                    .pb_4()
+                    .child(when(
+                        move || store::filtered_scripts().is_empty(),
+                        || {
+                            empty_state(
+                                "没有匹配的 Steam 用户脚本",
+                                "尝试清空搜索关键词，或点击右上角按钮导入 .user.js / 新建脚本。",
+                            )
+                        },
+                    ))
+                    .child(when(
+                        move || !store::filtered_scripts().is_empty(),
+                        || {
+                            card().w_full().overflow_hidden().child(each(
+                                store::filtered_scripts,
+                                |script| script.id.clone(),
+                                move |script_sig, idx_sig| {
+                                    view()
+                                        .w_full()
+                                        .child(when(move || idx_sig.get() > 0, divider))
+                                        .child(script_row(script_sig))
+                                },
+                            ))
+                        },
+                    )),
+            ),
+        )
+}
+
+fn header_banner() -> impl IntoElement {
+    let actions = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(toggle_switch(
+            store::global_script_injection_enabled,
+            "全局脚本注入开关",
+            Some("全局脚本注入"),
+            store::set_global_script_injection,
+        ))
+        .child(action_with_icon(
+            ButtonKind::Primary,
+            icons::PLUS,
+            "新建脚本",
+            || false,
+            store::open_new_script_dialog,
+        ))
+        .child(
+            styled_menu()
+                .trigger(more_menu_trigger("更多脚本操作"))
+                .child(styled_menu_item("导入 .user.js…", store::open_import_script_dialog))
+                .child(styled_menu_item("恢复内置预设", store::reset_builtin_scripts)),
+        );
+
+    page_banner(
+        icons::FILE_CODE,
+        "脚本配置",
+        "在 Steam 加速代理响应中自动注入兼容油猴的用户脚本",
+        actions,
+    )
+}
+
+fn toolbar() -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            view().w(px(280.0)).child(search_input(
+                store::scripts_query,
+                "搜索脚本名称、作者或匹配域名…",
+                "搜索 Steam 脚本",
+                store::set_scripts_query,
+                || store::set_scripts_query(""),
+            )),
+        )
+        .child(
+            text(move || {
+                format!(
+                    "已启用 {} / {} 个脚本",
+                    store::enabled_scripts_count(),
+                    store::scripts_list().len()
+                )
+            })
+            .text_xs()
+            .tabular_nums()
+            .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn script_row(script_sig: ReadSignal<crate::scripts::UserScript>) -> impl IntoElement {
+    view()
+        .w_full()
+        .px_4()
+        .py_3()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .hover(|s| s.bg(move || theme().muted))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(3.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(move || script_sig.with(|s| s.name.clone()))
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || {
+                                    if script_sig.with(|s| s.enabled) {
+                                        theme().foreground
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        )
+                        .child(
+                            text(move || {
+                                script_sig.with(|s| {
+                                    let kind = if s.built_in { "内置" } else { "自定义" };
+                                    if s.author.is_empty() {
+                                        format!("v{} · {kind}", s.version)
+                                    } else {
+                                        format!("v{} · {kind} · {}", s.version, s.author)
+                                    }
+                                })
+                            })
+                            .text_xs()
+                            .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    text(move || {
+                        script_sig.with(|s| {
+                            if s.description.is_empty() {
+                                s.matches.join(", ")
+                            } else {
+                                s.description.clone()
+                            }
+                        })
+                    })
+                    .text_xs()
+                    .number_of_lines(1)
+                    .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(toggle_switch(
+                    move || script_sig.with(|s| s.enabled),
+                    "启用或禁用脚本",
+                    None,
+                    move |next| {
+                        let id = script_sig.with_untracked(|s| s.id.clone());
+                        store::toggle_script(&id, next);
+                    },
+                ))
+                .child(icon_action(
+                    IconKind::Subtle,
+                    icons::EDIT,
+                    "查看或编辑脚本源码",
+                    move || store::open_edit_script_dialog(script_sig.get_untracked()),
+                ))
+                .child(when(
+                    move || !script_sig.with(|s| s.built_in),
+                    move || {
+                        styled_menu()
+                            .trigger(more_menu_trigger("更多脚本操作"))
+                            .child(destructive_menu_item("删除此脚本…", move || {
+                                let id = script_sig.with_untracked(|s| s.id.clone());
+                                store::request_delete_script(id);
+                            }))
+                    },
+                )),
+        )
+}

@@ -1,0 +1,22 @@
+{
+  "name": "Baozi",
+  "id": "com.xcmm.baozi",
+  "version": "1.0.0",
+  "build": 1,
+  "singleInstance": true,
+  "icon": "assets/icon.png",
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": ".",
+  "root": "App",
+  "window": {
+    "minSize": {
+      "width": 920,
+      "height": 620
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 44
+    }
+  }
+}

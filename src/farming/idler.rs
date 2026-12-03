@@ -1,0 +1,505 @@
+//! Native local Steam game-idling worker pool (`steamclient64.dll` IPC).
+//!
+//! Spawns one tiny, windowless worker process per idled `AppID` so Steam
+//! registers the game as playing without downloading it, without ASF, and
+//! without launching duplicate Baozi GUI windows.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Embedded minimal 64-bit C# `steamclient64.dll` IPC worker compiled once via
+/// Windows' built-in `csc.exe` when running in dev mode (`nsh run`) where the
+/// Rust `baozi-idler.exe` sibling binary is not placed next to the runner exe.
+#[cfg(target_os = "windows")]
+const FALLBACK_CS_IDLER_SOURCE: &str = r#"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+internal static class BaoziIdler
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetDllDirectory(string lpPathName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibrary(string lpFileName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr hModule);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr CreateInterfaceFn([MarshalAs(UnmanagedType.LPStr)] string name, out int rc);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CreateSteamPipeFn(IntPtr client);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private delegate bool BReleaseSteamPipeFn(IntPtr client, int pipe);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ConnectToGlobalUserFn(IntPtr client, int pipe);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void ReleaseUserFn(IntPtr client, int pipe, int user);
+
+    private static int Main(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("ERR 缺少 AppID 参数");
+            return 2;
+        }
+        uint appId;
+        if (!uint.TryParse(args[0], out appId) || appId == 0)
+        {
+            Console.Error.WriteLine("ERR 无效的 AppID");
+            return 2;
+        }
+
+        Environment.SetEnvironmentVariable("SteamAppId", appId.ToString());
+        Environment.SetEnvironmentVariable("SteamGameId", appId.ToString());
+
+        string steamDir = args.Length >= 2 ? args[1] : "";
+        string dllPath = FindSteamClient64(steamDir, out steamDir);
+        if (string.IsNullOrEmpty(dllPath))
+        {
+            Console.Error.WriteLine("ERR 未找到 Steam 安装目录下的 steamclient64.dll");
+            return 1;
+        }
+
+        SetDllDirectory(steamDir);
+        IntPtr mod = LoadLibrary(dllPath);
+        if (mod == IntPtr.Zero)
+        {
+            Console.Error.WriteLine("ERR 无法加载 steamclient64.dll");
+            return 1;
+        }
+
+        IntPtr proc = GetProcAddress(mod, "CreateInterface");
+        if (proc == IntPtr.Zero)
+        {
+            FreeLibrary(mod);
+            Console.Error.WriteLine("ERR steamclient64.dll 缺少 CreateInterface");
+            return 1;
+        }
+
+        var createInterface = (CreateInterfaceFn)Marshal.GetDelegateForFunctionPointer(proc, typeof(CreateInterfaceFn));
+        string[] versions = { "SteamClient021", "SteamClient020", "SteamClient019", "SteamClient018", "SteamClient017", "SteamClient016", "SteamClient015" };
+        IntPtr client = IntPtr.Zero;
+        foreach (string v in versions)
+        {
+            int rc;
+            client = createInterface(v, out rc);
+            if (client != IntPtr.Zero) break;
+        }
+        if (client == IntPtr.Zero)
+        {
+            FreeLibrary(mod);
+            Console.Error.WriteLine("ERR 无法创建 ISteamClient 接口");
+            return 1;
+        }
+
+        IntPtr vtable = Marshal.ReadIntPtr(client);
+        int ptrSize = IntPtr.Size;
+        var createPipe = (CreateSteamPipeFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 0 * ptrSize), typeof(CreateSteamPipeFn));
+        var releasePipe = (BReleaseSteamPipeFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 1 * ptrSize), typeof(BReleaseSteamPipeFn));
+        var connectUser = (ConnectToGlobalUserFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 2 * ptrSize), typeof(ConnectToGlobalUserFn));
+        var releaseUser = (ReleaseUserFn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtable, 4 * ptrSize), typeof(ReleaseUserFn));
+
+        int pipe = createPipe(client);
+        if (pipe == 0)
+        {
+            FreeLibrary(mod);
+            Console.Error.WriteLine("ERR CreateSteamPipe 失败，请确认本地 Steam 客户端正在运行");
+            return 1;
+        }
+
+        int user = connectUser(client, pipe);
+        if (user == 0)
+        {
+            releasePipe(client, pipe);
+            FreeLibrary(mod);
+            Console.Error.WriteLine("ERR 连接本地 Steam 会话失败，请确认 Steam 已启动且已登录账号");
+            return 1;
+        }
+
+        Console.Out.WriteLine("READY " + appId);
+        Console.Out.Flush();
+
+        try
+        {
+            string line;
+            while ((line = Console.In.ReadLine()) != null)
+            {
+                if (line.Trim().Equals("quit", StringComparison.OrdinalIgnoreCase)) break;
+            }
+        }
+        catch { }
+        finally
+        {
+            try { releaseUser(client, pipe, user); } catch { }
+            try { releasePipe(client, pipe); } catch { }
+            try { FreeLibrary(mod); } catch { }
+        }
+        return 0;
+    }
+
+    private static string FindSteamClient64(string overrideDir, out string resolvedDir)
+    {
+        string[] candidates = {
+            overrideDir,
+            @"C:\Program Files (x86)\Steam",
+            @"C:\Program Files\Steam",
+            @"D:\Steam",
+            @"D:\Program Files (x86)\Steam",
+            @"E:\Steam"
+        };
+        foreach (string dir in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            string d = File.Exists(dir) ? Path.GetDirectoryName(dir) : dir;
+            if (string.IsNullOrWhiteSpace(d)) continue;
+            string dll = Path.Combine(d, "steamclient64.dll");
+            if (File.Exists(dll))
+            {
+                resolvedDir = d;
+                return dll;
+            }
+        }
+        resolvedDir = "";
+        return "";
+    }
+}
+"#;
+
+struct RunningIdler {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    work_dir: PathBuf,
+}
+
+impl RunningIdler {
+    fn stop(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"quit\n");
+            let _ = stdin.flush();
+            drop(stdin);
+        }
+        for _ in 0..10 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                let _ = fs::remove_dir_all(&self.work_dir);
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.work_dir);
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+/// Manages active lightweight Steam game-idling worker processes.
+#[derive(Default)]
+pub struct IdlerPool {
+    workers: HashMap<u32, RunningIdler>,
+}
+
+impl IdlerPool {
+    pub fn new() -> Self {
+        Self {
+            workers: HashMap::new(),
+        }
+    }
+
+    /// Returns the sorted list of AppIDs whose worker process is still alive.
+    pub fn running_app_ids(&mut self) -> Vec<u32> {
+        let mut dead = Vec::new();
+        for (&app_id, worker) in &mut self.workers {
+            if !worker.is_alive() {
+                dead.push(app_id);
+            }
+        }
+        for app_id in dead {
+            if let Some(mut w) = self.workers.remove(&app_id) {
+                let _ = fs::remove_dir_all(&w.work_dir);
+                let _ = w.child.wait();
+            }
+        }
+        let mut ids: Vec<u32> = self.workers.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Reconciles active worker processes to match `desired_app_ids`.
+    /// Returns `(started_ids, stopped_ids)`.
+    pub fn sync_apps(
+        &mut self,
+        desired_app_ids: &[u32],
+        steam_dir: Option<&Path>,
+    ) -> Result<(Vec<u32>, Vec<u32>), String> {
+        let desired_set: HashSet<u32> = desired_app_ids.iter().copied().collect();
+        let mut stopped = Vec::new();
+
+        // 1. Stop workers no longer desired (or dead)
+        let current_ids: Vec<u32> = self.workers.keys().copied().collect();
+        for app_id in current_ids {
+            let keep = desired_set.contains(&app_id)
+                && self
+                    .workers
+                    .get_mut(&app_id)
+                    .is_some_and(RunningIdler::is_alive);
+            if !keep
+                && let Some(mut w) = self.workers.remove(&app_id)
+            {
+                w.stop();
+                stopped.push(app_id);
+            }
+        }
+
+        if desired_app_ids.is_empty() {
+            return Ok((Vec::new(), stopped));
+        }
+
+        // 2. Locate or compile the worker executable once
+        let worker_exe = resolve_or_build_worker_exe()?;
+        let effective_steam_dir = detect_active_steam_client_dir(steam_dir);
+
+        // 3. Start missing desired workers
+        let mut started = Vec::new();
+        for &app_id in desired_app_ids {
+            if self.workers.contains_key(&app_id) {
+                continue;
+            }
+            let worker = spawn_idler_worker(&worker_exe, app_id, effective_steam_dir.as_deref())?;
+            self.workers.insert(app_id, worker);
+            started.push(app_id);
+        }
+
+        Ok((started, stopped))
+    }
+
+    /// Gracefully stops all active idler workers.
+    pub fn stop_all(&mut self) -> Vec<u32> {
+        let ids: Vec<u32> = self.workers.keys().copied().collect();
+        for (_, mut w) in self.workers.drain() {
+            w.stop();
+        }
+        ids
+    }
+}
+
+impl Drop for IdlerPool {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+/// Resolves the Steam directory containing `steamclient64.dll`, preferring
+/// Steam's live `ActiveProcess\SteamClientDll64` registry value on Windows.
+fn detect_active_steam_client_dir(fallback: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        if let Ok(key) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam\\ActiveProcess")
+            && let Ok(dll_str) = key.get_value::<String, _>("SteamClientDll64")
+        {
+            let p = PathBuf::from(dll_str.trim().replace('/', "\\"));
+            if p.exists()
+                && let Some(parent) = p.parent()
+            {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    fallback.map(Path::to_path_buf)
+}
+
+/// Locates the pure-Rust `baozi-idler.exe` beside `current_exe()`, or builds
+/// the cached lightweight native C# worker via Windows' built-in `csc.exe`.
+fn resolve_or_build_worker_exe() -> Result<PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(if cfg!(windows) {
+            "baozi-idler.exe"
+        } else {
+            "baozi-idler"
+        });
+        if sibling.exists() {
+            return Ok(sibling);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let cache_dir = worker_cache_dir();
+        fs::create_dir_all(&cache_dir)
+            .map_err(|e| format!("无法创建挂卡工作目录 ({}): {e}", cache_dir.display()))?;
+        let cached_exe = cache_dir.join("baozi-idler-v1.exe");
+        if cached_exe.exists() {
+            return Ok(cached_exe);
+        }
+
+        let csc_candidates = [
+            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+            PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v4.0\csc.exe"),
+        ];
+        let Some(csc) = csc_candidates.into_iter().find(|p| p.exists()) else {
+            return Err(
+                "未找到 baozi-idler.exe，且系统缺少 64 位 csc.exe，请使用 cargo build 构建 baozi-idler"
+                    .to_string(),
+            );
+        };
+
+        let cs_path = cache_dir.join("baozi-idler-v1.cs");
+        fs::write(&cs_path, FALLBACK_CS_IDLER_SOURCE)
+            .map_err(|e| format!("写入挂卡辅助源码失败：{e}"))?;
+
+        let output = Command::new(&csc)
+            .args([
+                "/nologo",
+                "/target:winexe",
+                "/platform:x64",
+                "/optimize+",
+                &format!("/out:{}", cached_exe.display()),
+                &cs_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("编译本地挂卡进程失败：{e}"))?;
+
+        let _ = fs::remove_file(&cs_path);
+
+        if !output.status.success() || !cached_exe.exists() {
+            let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Err(format!("构建本地挂卡辅助程序失败：{detail}"));
+        }
+        Ok(cached_exe)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("原生 Steam 客户端挂卡目前仅支持 Windows 平台".to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn worker_cache_dir() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
+        && !local_app_data.trim().is_empty()
+    {
+        return PathBuf::from(local_app_data).join("Baozi").join("idler");
+    }
+    std::env::temp_dir().join("baozi-idler")
+}
+
+fn spawn_idler_worker(
+    worker_exe: &Path,
+    app_id: u32,
+    steam_dir: Option<&Path>,
+) -> Result<RunningIdler, String> {
+    let work_dir = std::env::temp_dir().join(format!(
+        "baozi-idle-{}-{}",
+        std::process::id(),
+        app_id
+    ));
+    let _ = fs::create_dir_all(&work_dir);
+    let _ = fs::write(work_dir.join("steam_appid.txt"), app_id.to_string());
+
+    let mut cmd = Command::new(worker_exe);
+    cmd.arg(app_id.to_string());
+    if let Some(dir) = steam_dir {
+        cmd.arg(dir);
+    }
+    cmd.current_dir(&work_dir)
+        .env("SteamAppId", app_id.to_string())
+        .env("SteamGameId", app_id.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动游戏 {app_id} 挂卡进程失败：{e}"))?;
+
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (tx, rx) = mpsc::channel::<Result<(), String>>();
+
+    if let Some(out) = stdout {
+        let tx_out = tx.clone();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(out);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() && line.trim().starts_with("READY ") {
+                let _ = tx_out.send(Ok(()));
+            }
+        });
+    }
+    if let Some(err) = stderr {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(err);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    let msg = trimmed.strip_prefix("ERR ").unwrap_or(trimmed).to_string();
+                    let _ = tx.send(Err(msg));
+                }
+            }
+        });
+    }
+
+    match rx.recv_timeout(Duration::from_secs(6)) {
+        Ok(Ok(())) => Ok(RunningIdler {
+            child,
+            stdin,
+            work_dir,
+        }),
+        Ok(Err(err_msg)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&work_dir);
+            Err(err_msg)
+        }
+        Err(_) => {
+            if let Ok(Some(status)) = child.try_wait() {
+                let _ = fs::remove_dir_all(&work_dir);
+                return Err(format!(
+                    "挂卡进程意外退出（exit {status}），请确认本地 Steam 已登录"
+                ));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&work_dir);
+            Err("连接本地 Steam 客户端超时，请确认 Steam 正在运行且已登录账号".to_string())
+        }
+    }
+}

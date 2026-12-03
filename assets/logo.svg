@@ -1,0 +1,312 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Unified NSH Food-Family obsidian squircle container clip -->
+    <clipPath id="tileClip">
+      <rect x="64" y="64" width="896" height="896" rx="212"/>
+    </clipPath>
+
+    <!-- Plump sculpted steamed Baozi silhouette clip -->
+    <clipPath id="baoziClip">
+      <path d="M 512 302
+               C 536 302, 558 312, 578 322
+               C 612 334, 650 350, 686 376
+               C 756 426, 806 500, 820 590
+               C 832 668, 790 728, 712 752
+               C 650 772, 584 780, 512 780
+               C 440 780, 374 772, 312 752
+               C 234 728, 192 668, 204 590
+               C 218 500, 268 426, 338 376
+               C 374 350, 412 334, 446 322
+               C 466 312, 488 302, 512 302 Z"/>
+    </clipPath>
+
+    <!-- Deep obsidian-navy family tile -->
+    <linearGradient id="tileBg" x1="128" y1="72" x2="896" y2="952" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#161f33"/>
+      <stop offset="52%" stop-color="#0e1320"/>
+      <stop offset="100%" stop-color="#090c14"/>
+    </linearGradient>
+
+    <!-- Warm steamer overhead aura -->
+    <radialGradient id="topAura" cx="512" cy="368" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#f59e0b" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#0e1320" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 2.5px obsidian tile rim specular -->
+    <linearGradient id="tileRim" x1="180" y1="64" x2="844" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Warm bamboo-steamer cushion glow beneath the Baozi -->
+    <radialGradient id="levitateGlow" cx="512" cy="820" r="248" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 738) scale(1 0.1)">
+      <stop offset="0%" stop-color="#fcd34d" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#d97706" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Soft bamboo steamer contact cushion -->
+    <radialGradient id="steamerShadow" cx="512" cy="780" r="286" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 679) scale(1 0.13)">
+      <stop offset="0%" stop-color="#04060b" stop-opacity="0.80"/>
+      <stop offset="68%" stop-color="#090c14" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#090c14" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Main steamed flour dough 3D spherical lighting -->
+    <radialGradient id="baoziBodyGrad" cx="428" cy="436" r="430" fx="398" fy="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffef9"/>
+      <stop offset="28%" stop-color="#fdf6e8"/>
+      <stop offset="60%" stop-color="#f2e0c2"/>
+      <stop offset="86%" stop-color="#dcbe92"/>
+      <stop offset="100%" stop-color="#c29a6a"/>
+    </radialGradient>
+
+    <!-- Seamless bottom dough ambient occlusion with subtle warm bounce at base -->
+    <linearGradient id="baoziBottomAO" x1="512" y1="570" x2="512" y2="782" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8a5a2b" stop-opacity="0"/>
+      <stop offset="54%" stop-color="#8a5a2b" stop-opacity="0.08"/>
+      <stop offset="88%" stop-color="#6e431c" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#8f5d2d" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Right-side sculptural ambient occlusion -->
+    <radialGradient id="baoziSideAO" cx="406" cy="466" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="62%" stop-color="#7c5027" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#6b421f" stop-opacity="0.30"/>
+    </radialGradient>
+
+    <!-- Soft warm-dough pleat valley AO gradients -->
+    <linearGradient id="pleatShadowLeft" x1="498" y1="344" x2="278" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9e6f40" stop-opacity="0.48"/>
+      <stop offset="44%" stop-color="#b88c5e" stop-opacity="0.28"/>
+      <stop offset="80%" stop-color="#cfa87c" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#cfa87c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pleatShadowCenter" x1="512" y1="348" x2="512" y2="682" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9a6b3c" stop-opacity="0.50"/>
+      <stop offset="46%" stop-color="#b48759" stop-opacity="0.26"/>
+      <stop offset="82%" stop-color="#cda679" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#cda679" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pleatShadowRight" x1="526" y1="344" x2="748" y2="622" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8c5d30" stop-opacity="0.52"/>
+      <stop offset="46%" stop-color="#a87b4d" stop-opacity="0.32"/>
+      <stop offset="82%" stop-color="#c49a6c" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#c49a6c" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Pillowy raised dough lobe highlights -->
+    <linearGradient id="pleatLight" x1="476" y1="350" x2="396" y2="628" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.90"/>
+      <stop offset="50%" stop-color="#fffdf7" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#fffdf7" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pleatLightRight" x1="544" y1="350" x2="670" y2="612" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffdf7" stop-opacity="0.74"/>
+      <stop offset="54%" stop-color="#fef5e4" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#fef5e4" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Upper-left contour specular rim glint -->
+    <linearGradient id="baoziRimGrad" x1="224" y1="560" x2="544" y2="306" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="44%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="80%" stop-color="#fffbeb" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#fef3c7" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Soft pinched rosette recess (warm cream-wheat shadow, never a dark hole) -->
+    <radialGradient id="crownWellGrad" cx="512" cy="340" r="66" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 170) scale(1 0.5)">
+      <stop offset="0%" stop-color="#9e6d3d" stop-opacity="0.54"/>
+      <stop offset="52%" stop-color="#bd9060" stop-opacity="0.28"/>
+      <stop offset="88%" stop-color="#dec096" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#dec096" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Sculpted pinched crown dough petals -->
+    <linearGradient id="crownPetalLight" x1="464" y1="306" x2="554" y2="364" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="52%" stop-color="#fbf2e2"/>
+      <stop offset="100%" stop-color="#dec095"/>
+    </linearGradient>
+    <linearGradient id="crownPetalWarm" x1="484" y1="316" x2="564" y2="374" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef9ee"/>
+      <stop offset="55%" stop-color="#f2dec0"/>
+      <stop offset="100%" stop-color="#cca373"/>
+    </linearGradient>
+
+    <!-- Ethereal translucent rising steam wisps -->
+    <linearGradient id="steamCenterGrad" x1="512" y1="286" x2="512" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffdf7" stop-opacity="0"/>
+      <stop offset="28%" stop-color="#fffdf7" stop-opacity="0.34"/>
+      <stop offset="68%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="steamSideGrad" x1="406" y1="304" x2="406" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffdf7" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#fffdf7" stop-opacity="0.26"/>
+      <stop offset="70%" stop-color="#ffffff" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Unified Family Squircle Container -->
+  <g clip-path="url(#tileClip)">
+    <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tileBg)"/>
+    <circle cx="512" cy="368" r="430" fill="url(#topAura)"/>
+  </g>
+  <rect x="65" y="65" width="894" height="894" rx="211" fill="none" stroke="url(#tileRim)" stroke-width="2.5"/>
+
+  <!-- Soft bottom bamboo-steamer cushion shadow & warm floor glow -->
+  <ellipse cx="512" cy="780" rx="284" ry="38" fill="url(#steamerShadow)"/>
+  <ellipse cx="512" cy="820" rx="238" ry="24" fill="url(#levitateGlow)"/>
+
+  <!-- Ethereal Translucent Rising Steam Wisps (tapered at both ends) -->
+  <path d="M 418 302
+           C 402 276, 424 252, 410 224
+           C 402 208, 408 190, 420 182
+           C 424 198, 426 212, 434 230
+           C 444 256, 426 280, 418 302 Z"
+        fill="url(#steamSideGrad)"/>
+  <path d="M 512 284
+           C 490 250, 524 220, 506 186
+           C 496 168, 504 150, 518 144
+           C 526 162, 530 180, 538 202
+           C 548 232, 524 260, 512 284 Z"
+        fill="url(#steamCenterGrad)"/>
+  <path d="M 606 304
+           C 594 278, 616 254, 604 228
+           C 596 212, 604 196, 616 188
+           C 620 204, 624 218, 630 234
+           C 636 258, 618 282, 606 304 Z"
+        fill="url(#steamSideGrad)"/>
+
+  <!-- Plump Sculpted Steamed Baozi Body -->
+  <path d="M 512 302
+           C 536 302, 558 312, 578 322
+           C 612 334, 650 350, 686 376
+           C 756 426, 806 500, 820 590
+           C 832 668, 790 728, 712 752
+           C 650 772, 584 780, 512 780
+           C 440 780, 374 772, 312 752
+           C 234 728, 192 668, 204 590
+           C 218 500, 268 426, 338 376
+           C 374 350, 412 334, 446 322
+           C 466 312, 488 302, 512 302 Z"
+        fill="url(#baoziBodyGrad)"/>
+
+  <!-- Internal Sculptural Shading, Swirled Radial Pleats & Pinched Crown Rosette -->
+  <g clip-path="url(#baoziClip)">
+    <!-- Seamless volumetric shading -->
+    <rect x="190" y="296" width="644" height="492" fill="url(#baoziSideAO)"/>
+    <rect x="190" y="560" width="644" height="228" fill="url(#baoziBottomAO)"/>
+
+    <!-- Broad luminous steamed-dough key highlight on upper-left cheek -->
+    <ellipse cx="382" cy="474" rx="128" ry="78" transform="rotate(-24 382 474)" fill="#ffffff" fill-opacity="0.34"/>
+
+    <!-- Swirled Radial Pleat 1 (Far Left) -->
+    <path d="M 466 334
+             C 386 354, 306 422, 240 536
+             C 280 456, 352 382, 456 346 Z"
+          fill="url(#pleatShadowLeft)"/>
+    <path d="M 450 348 C 356 380, 286 448, 238 548"
+          fill="none" stroke="url(#pleatLight)" stroke-width="11" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 2 (Upper Mid Left) -->
+    <path d="M 476 344
+             C 404 388, 332 474, 290 606
+             C 324 504, 388 412, 470 356 Z"
+          fill="url(#pleatShadowLeft)"/>
+    <path d="M 464 358 C 392 408, 332 496, 296 610"
+          fill="none" stroke="url(#pleatLight)" stroke-width="13" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 3 (Inner Left) -->
+    <path d="M 490 352
+             C 438 416, 400 512, 382 658
+             C 394 538, 430 438, 488 364 Z"
+          fill="url(#pleatShadowLeft)"/>
+    <path d="M 484 366 C 436 434, 406 530, 394 656"
+          fill="none" stroke="url(#pleatLight)" stroke-width="14" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 4 (Center-Left Front) -->
+    <path d="M 506 356
+             C 486 436, 482 542, 492 680
+             C 480 558, 488 450, 514 366 Z"
+          fill="url(#pleatShadowCenter)"/>
+    <path d="M 518 368 C 502 448, 498 548, 506 672"
+          fill="none" stroke="url(#pleatLight)" stroke-width="13" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 5 (Center-Right Front) -->
+    <path d="M 526 354
+             C 558 424, 588 520, 598 666
+             C 582 540, 554 440, 536 364 Z"
+          fill="url(#pleatShadowRight)"/>
+    <path d="M 540 368 C 570 436, 596 532, 608 654"
+          fill="none" stroke="url(#pleatLightRight)" stroke-width="12" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 6 (Mid Right) -->
+    <path d="M 542 346
+             C 608 390, 676 474, 716 604
+             C 682 498, 618 408, 552 356 Z"
+          fill="url(#pleatShadowRight)"/>
+    <path d="M 556 358 C 624 406, 684 490, 720 598"
+          fill="none" stroke="url(#pleatLightRight)" stroke-width="10" stroke-linecap="round"/>
+
+    <!-- Swirled Radial Pleat 7 (Far Right) -->
+    <path d="M 556 336
+             C 636 356, 714 422, 780 536
+             C 740 456, 670 384, 566 346 Z"
+          fill="url(#pleatShadowRight)"/>
+    <path d="M 570 346 C 664 380, 734 446, 780 540"
+          fill="none" stroke="url(#pleatLightRight)" stroke-width="8" stroke-linecap="round"/>
+
+    <!-- Sculpted Pinched Top Crown Rosette (Hand-Folded Dough Knot, NO dark hole) -->
+    <ellipse cx="512" cy="340" rx="74" ry="34" fill="url(#crownWellGrad)"/>
+
+    <!-- Back-top pinched dough crest -->
+    <path d="M 462 332
+             C 472 308, 504 300, 536 310
+             C 554 316, 566 326, 564 338
+             C 542 326, 510 322, 476 334 Z"
+          fill="url(#crownPetalLight)"/>
+
+    <!-- Left swirling folded petal -->
+    <path d="M 454 342
+             C 456 322, 482 312, 514 316
+             C 502 324, 490 336, 486 350
+             C 470 352, 456 350, 454 342 Z"
+          fill="url(#crownPetalLight)"/>
+
+    <!-- Right swirling folded petal -->
+    <path d="M 570 342
+             C 566 322, 540 314, 512 322
+             C 526 328, 536 338, 538 352
+             C 554 352, 568 350, 570 342 Z"
+          fill="url(#crownPetalWarm)"/>
+
+    <!-- Front tucked dough lip -->
+    <path d="M 476 352
+             C 494 364, 530 364, 548 352
+             C 534 344, 512 342, 492 346 Z"
+          fill="url(#crownPetalWarm)"/>
+
+    <!-- Delicate clockwise spiral pinch crease inside crown (warm dough fold shadow, subtle & natural) -->
+    <path d="M 484 338
+             C 494 326, 524 324, 538 336
+             C 544 342, 532 350, 514 350
+             C 500 350, 494 343, 504 338
+             C 512 335, 522 337, 522 342"
+          fill="none" stroke="#9c6c3c" stroke-opacity="0.58" stroke-width="5.5" stroke-linecap="round"/>
+
+    <!-- Crisp specular rim glints on top pinched dough crest & upper-left bun dome -->
+    <path d="M 468 326 C 484 312, 516 308, 542 316"
+          fill="none" stroke="#ffffff" stroke-opacity="0.88" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M 484 352 C 502 358, 524 358, 540 352"
+          fill="none" stroke="#fffef9" stroke-opacity="0.64" stroke-width="3.5" stroke-linecap="round"/>
+    <path d="M 220 568 C 238 468, 322 390, 408 342 C 446 320, 478 308, 512 308"
+          fill="none" stroke="url(#baoziRimGrad)" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>

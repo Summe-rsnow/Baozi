@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="184 184 656 656" width="24" height="24">
+  <defs>
+    <!-- Tile-free sculpted Baozi clip for brand_mark_svg (24x24) and tray-icon.png (64x64) -->
+    <clipPath id="bmBaoziClip">
+      <path d="M 512 302
+               C 536 302, 558 312, 578 322
+               C 612 334, 650 350, 686 376
+               C 756 426, 806 500, 820 590
+               C 832 668, 790 728, 712 752
+               C 650 772, 584 780, 512 780
+               C 440 780, 374 772, 312 752
+               C 234 728, 192 668, 204 590
+               C 218 500, 268 426, 338 376
+               C 374 350, 412 334, 446 322
+               C 466 312, 488 302, 512 302 Z"/>
+    </clipPath>
+
+    <!-- Warm high-contrast steamed-dough gradients readable on both light and dark title bars / taskbars -->
+    <radialGradient id="bmBodyGrad" cx="424" cy="432" r="434" fx="396" fy="402" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffdf4"/>
+      <stop offset="28%" stop-color="#faeed6"/>
+      <stop offset="60%" stop-color="#ebd1a6"/>
+      <stop offset="86%" stop-color="#d2aa74"/>
+      <stop offset="100%" stop-color="#b4854f"/>
+    </radialGradient>
+
+    <linearGradient id="bmBottomAO" x1="512" y1="572" x2="512" y2="782" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#855426" stop-opacity="0"/>
+      <stop offset="56%" stop-color="#855426" stop-opacity="0.12"/>
+      <stop offset="90%" stop-color="#663c16" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#7c4c22" stop-opacity="0.28"/>
+    </linearGradient>
+
+    <radialGradient id="bmSideAO" cx="406" cy="466" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="60%" stop-color="#7c4d24" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#6b401c" stop-opacity="0.32"/>
+    </radialGradient>
+
+    <linearGradient id="bmPleatLeft" x1="498" y1="344" x2="278" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8d5c2f" stop-opacity="0.60"/>
+      <stop offset="48%" stop-color="#aa7a49" stop-opacity="0.34"/>
+      <stop offset="84%" stop-color="#c69a6a" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#c69a6a" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="bmPleatCenter" x1="512" y1="348" x2="512" y2="682" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#88572a" stop-opacity="0.62"/>
+      <stop offset="48%" stop-color="#a67645" stop-opacity="0.32"/>
+      <stop offset="84%" stop-color="#c49868" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#c49868" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="bmPleatRight" x1="526" y1="344" x2="748" y2="622" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7d4e24" stop-opacity="0.64"/>
+      <stop offset="48%" stop-color="#9c6c3b" stop-opacity="0.38"/>
+      <stop offset="84%" stop-color="#ba8c5c" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ba8c5c" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="bmPleatLight" x1="476" y1="350" x2="396" y2="628" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="52%" stop-color="#fffcf2" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#fffcf2" stop-opacity="0"/>
+    </linearGradient>
+
+    <radialGradient id="bmCrownWell" cx="512" cy="340" r="68" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 170) scale(1 0.5)">
+      <stop offset="0%" stop-color="#8c5b2d" stop-opacity="0.60"/>
+      <stop offset="54%" stop-color="#b08050" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#d4ad7e" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="bmCrownPetalLight" x1="464" y1="306" x2="554" y2="364" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffef9"/>
+      <stop offset="52%" stop-color="#f7e7cc"/>
+      <stop offset="100%" stop-color="#d4ad7e"/>
+    </linearGradient>
+    <linearGradient id="bmCrownPetalWarm" x1="484" y1="316" x2="564" y2="374" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fdf4e2"/>
+      <stop offset="55%" stop-color="#ecd2aa"/>
+      <stop offset="100%" stop-color="#c29460"/>
+    </linearGradient>
+
+    <linearGradient id="bmSteamGrad" x1="512" y1="292" x2="512" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#cfa876" stop-opacity="0.10"/>
+      <stop offset="38%" stop-color="#dfbf90" stop-opacity="0.68"/>
+      <stop offset="76%" stop-color="#eed6b2" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#eed6b2" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle warm rising steam wisps -->
+  <path d="M 422 298 C 408 276, 428 254, 416 232 C 410 218, 416 206, 426 200 C 430 214, 434 226, 440 242 C 448 262, 432 282, 422 298 Z"
+        fill="url(#bmSteamGrad)"/>
+  <path d="M 512 284 C 492 256, 524 230, 508 204 C 500 190, 508 178, 520 174 C 528 188, 532 202, 538 220 C 546 244, 524 266, 512 284 Z"
+        fill="url(#bmSteamGrad)"/>
+  <path d="M 602 298 C 592 276, 610 256, 600 234 C 594 220, 600 208, 610 202 C 614 216, 618 228, 624 242 C 630 262, 614 282, 602 298 Z"
+        fill="url(#bmSteamGrad)"/>
+
+  <!-- Plump Sculpted Baozi Silhouette -->
+  <path d="M 512 302
+           C 536 302, 558 312, 578 322
+           C 612 334, 650 350, 686 376
+           C 756 426, 806 500, 820 590
+           C 832 668, 790 728, 712 752
+           C 650 772, 584 780, 512 780
+           C 440 780, 374 772, 312 752
+           C 234 728, 192 668, 204 590
+           C 218 500, 268 426, 338 376
+           C 374 350, 412 334, 446 322
+           C 466 312, 488 302, 512 302 Z"
+        fill="url(#bmBodyGrad)"/>
+
+  <g clip-path="url(#bmBaoziClip)">
+    <rect x="190" y="296" width="644" height="492" fill="url(#bmSideAO)"/>
+    <rect x="190" y="560" width="644" height="228" fill="url(#bmBottomAO)"/>
+    <ellipse cx="382" cy="474" rx="128" ry="78" transform="rotate(-24 382 474)" fill="#ffffff" fill-opacity="0.34"/>
+
+    <!-- Bold legible swirled radial pleats -->
+    <path d="M 466 334 C 386 354, 306 422, 240 536 C 280 456, 352 382, 456 346 Z" fill="url(#bmPleatLeft)"/>
+    <path d="M 476 344 C 404 388, 332 474, 290 606 C 324 504, 388 412, 470 356 Z" fill="url(#bmPleatLeft)"/>
+    <path d="M 464 358 C 392 408, 332 496, 296 610" fill="none" stroke="url(#bmPleatLight)" stroke-width="14" stroke-linecap="round"/>
+
+    <path d="M 490 352 C 438 416, 400 512, 382 658 C 394 538, 430 438, 488 364 Z" fill="url(#bmPleatLeft)"/>
+    <path d="M 484 366 C 436 434, 406 530, 394 656" fill="none" stroke="url(#bmPleatLight)" stroke-width="14" stroke-linecap="round"/>
+
+    <path d="M 506 356 C 486 436, 482 542, 492 680 C 480 558, 488 450, 514 366 Z" fill="url(#bmPleatCenter)"/>
+    <path d="M 518 368 C 502 448, 498 548, 506 672" fill="none" stroke="url(#bmPleatLight)" stroke-width="13" stroke-linecap="round"/>
+
+    <path d="M 526 354 C 558 424, 588 520, 598 666 C 582 540, 554 440, 536 364 Z" fill="url(#bmPleatRight)"/>
+    <path d="M 542 346 C 608 390, 676 474, 716 604 C 682 498, 618 408, 552 356 Z" fill="url(#bmPleatRight)"/>
+    <path d="M 556 336 C 636 356, 714 422, 780 536 C 740 456, 670 384, 566 346 Z" fill="url(#bmPleatRight)"/>
+
+    <!-- Pinched top crown rosette (swirled dough knot, crisp at 24px / 64px) -->
+    <ellipse cx="512" cy="340" rx="74" ry="34" fill="url(#bmCrownWell)"/>
+    <path d="M 462 332 C 472 308, 504 300, 536 310 C 554 316, 566 326, 564 338 C 542 326, 510 322, 476 334 Z" fill="url(#bmCrownPetalLight)"/>
+    <path d="M 454 342 C 456 322, 482 312, 514 316 C 502 324, 490 336, 486 350 C 470 352, 456 350, 454 342 Z" fill="url(#bmCrownPetalLight)"/>
+    <path d="M 570 342 C 566 322, 540 314, 512 322 C 526 328, 536 338, 538 352 C 554 352, 568 350, 570 342 Z" fill="url(#bmCrownPetalWarm)"/>
+    <path d="M 476 352 C 494 364, 530 364, 548 352 C 534 344, 512 342, 492 346 Z" fill="url(#bmCrownPetalWarm)"/>
+    <path d="M 484 338 C 494 326, 524 324, 538 336 C 544 342, 532 350, 514 350 C 500 350, 494 343, 504 338 C 512 335, 522 337, 522 342"
+          fill="none" stroke="#855225" stroke-opacity="0.72" stroke-width="7.5" stroke-linecap="round"/>
+
+    <!-- Subtle warm perimeter inner contour so mark stays crisp on bright white title bars -->
+    <path d="M 512 302
+             C 536 302, 558 312, 578 322
+             C 612 334, 650 350, 686 376
+             C 756 426, 806 500, 820 590
+             C 832 668, 790 728, 712 752
+             C 650 772, 584 780, 512 780
+             C 440 780, 374 772, 312 752
+             C 234 728, 192 668, 204 590
+             C 218 500, 268 426, 338 376
+             C 374 350, 412 334, 446 322
+             C 466 312, 488 302, 512 302 Z"
+          fill="none" stroke="#9e7143" stroke-opacity="0.30" stroke-width="11"/>
+  </g>
+</svg>
