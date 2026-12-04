@@ -179,7 +179,7 @@ pub fn set_proxy_mode(mode: ProxyMode) {
     accel_config_sig().update(|c| c.0.mode = mode);
     persist_prefs();
     let label = match mode {
-        ProxyMode::Hosts443 => "Hosts 443 反代模式",
+        ProxyMode::Hosts443 => "Hosts 代理模式",
         ProxyMode::SystemProxy => "系统代理模式",
     };
     if was_running {
@@ -601,10 +601,6 @@ pub fn login_new_steam_account() {
 }
 
 pub fn remove_steam_account(account: SteamAccount) {
-    let Some(steam_path) = steam_env_sig().get_untracked().0.steam_path else {
-        notices().notify_bad("未检测到 Steam 目录，无法移除登录记录");
-        return;
-    };
     let steam_id64 = account.steam_id64.clone();
     let display = if account.persona_name.is_empty() {
         account.account_name.clone()
@@ -612,34 +608,41 @@ pub fn remove_steam_account(account: SteamAccount) {
         account.persona_name.clone()
     };
 
-    accounts_busy_sig().set(AccountsBusyState(true));
-    spawn(async move {
-        let id_copy = steam_id64.clone();
-        let res = blocking(move || remove_account_from_vdf(&steam_path, &id_copy))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
-        accounts_busy_sig().set(AccountsBusyState(false));
-        match res {
-            Ok(()) => {
-                account_overrides_sig().update(|map| {
-                    map.0.remove(&steam_id64);
-                });
-                account_order_sig().update(|order| {
-                    order.0.retain(|id| id != &steam_id64);
-                });
-                if last_logged_in_account_sig().get_untracked().0.as_deref()
-                    == Some(steam_id64.as_str())
-                {
-                    last_logged_in_account_sig().set(LastLoggedInAccountState(None));
-                }
-                persist_prefs();
-                notices().notify_info(format!("已从 loginusers.vdf 移除账号记录：{display}"));
-                refresh_steam_accounts();
-            }
-            Err(err) => notices().notify_bad(format!("移除账号记录失败：{err}")),
+    // NOTE: This action is invoked from the confirmation dialog's `on_confirm` handler right after
+    // `close_remove_account_confirm()`, which tears down the dialog's reactive owner on the next
+    // flush. Calling `spawn(...)` here would attach the task to the dying dialog owner and cancel
+    // it mid-flight, leaving `accounts_busy_sig` stuck at `true` (translucent disabled wash) and
+    // never removing the account. Removing a single entry from local `loginusers.vdf` is tiny
+    // local file I/O (<1ms), so execute it directly and update in-memory state atomically.
+    if !test_mode_sig().get_untracked().0 {
+        let Some(steam_path) = steam_env_sig().get_untracked().0.steam_path else {
+            notices().notify_bad("未检测到 Steam 目录，无法移除登录记录");
+            return;
+        };
+        if let Err(err) = remove_account_from_vdf(&steam_path, &steam_id64) {
+            notices().notify_bad(format!("移除账号记录失败：{err}"));
+            return;
         }
+    }
+
+    steam_accounts_sig().update(|list| {
+        list.0.retain(|a| a.steam_id64 != steam_id64);
     });
+    account_avatars_sig().update(|map| {
+        map.0.remove(&steam_id64);
+    });
+    account_overrides_sig().update(|map| {
+        map.0.remove(&steam_id64);
+    });
+    account_order_sig().update(|order| {
+        order.0.retain(|id| id != &steam_id64);
+    });
+    if last_logged_in_account_sig().get_untracked().0.as_deref() == Some(steam_id64.as_str()) {
+        last_logged_in_account_sig().set(LastLoggedInAccountState(None));
+    }
+    accounts_busy_sig().set(AccountsBusyState(false));
+    persist_prefs();
+    notices().notify_info(format!("已从 loginusers.vdf 移除账号记录：{display}"));
 }
 
 // ---------------------------------------------------------------------------
@@ -677,10 +680,16 @@ pub fn scan_farming_badges() {
         poll_farming_snapshot();
         match res {
             Ok(scan) => {
-                let cards: u32 = scan.games.iter().map(|g| g.cards_remaining).sum();
+                let blacklist = farming_settings_sig().with_untracked(|s| s.0.blacklist_app_ids.clone());
+                let eligible_games = scan
+                    .games
+                    .iter()
+                    .filter(|g| !blacklist.contains(&g.app_id))
+                    .count();
+                let cards = crate::farming::count_eligible_remaining_cards(&scan.games, &blacklist);
                 notices().notify_ok(format!(
                     "扫描完成：发现 {} 款待掉卡游戏，共剩余 {} 张卡片",
-                    scan.games.len(),
+                    eligible_games,
                     cards
                 ));
             }

@@ -209,7 +209,7 @@ impl AcceleratorEngine {
                     "info",
                     "127.0.0.1:443",
                     "start",
-                    format!("Hosts + 443 反向代理已启动，托管 {} 个 Steam 域名", domains.len()),
+                    format!("Hosts 代理已启动，托管 {} 个 Steam 域名", domains.len()),
                 );
 
                 let st_task = Arc::clone(&state);

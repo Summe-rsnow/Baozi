@@ -460,7 +460,7 @@ pub fn confirm_remove_account_overlay() -> impl IntoElement {
     when(
         move || store::confirm_remove_account_target().is_some(),
         || {
-            let Some(acc) = store::confirm_remove_account_target() else {
+            let Some(acc) = store::confirm_remove_account_target_untracked() else {
                 return view().into_element();
             };
             let display = if acc.persona_name.is_empty() {
@@ -469,11 +469,16 @@ pub fn confirm_remove_account_overlay() -> impl IntoElement {
                 acc.persona_name.clone()
             };
             let acc_confirm = acc.clone();
+            let desc = if store::is_steam_running() {
+                "此操作会备份并修改 Steam 的 loginusers.vdf，移除该账号的本地免密登录记录（不会影响云端账号或已安装游戏）。注意：当前检测到 Steam 正在运行，若移除的是正在登录的账号，Steam 退出时可能会重新写入记录。"
+            } else {
+                "此操作会备份并修改 Steam 的 loginusers.vdf，移除该账号的本地免密登录记录（不会影响云端账号或已安装游戏）。"
+            };
             confirm_dialog(
                 420.0,
                 true,
                 format!("确认移除登录记录：{display}"),
-                "此操作会备份并修改 Steam 的 loginusers.vdf，移除该账号的本地免密登录记录（不会影响云端账号或已安装游戏）。",
+                desc,
                 None,
                 "取消",
                 "确认移除",

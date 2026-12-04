@@ -73,7 +73,7 @@ fn header_banner() -> impl IntoElement {
                 .trigger(menu_button_trigger(icons::SETTINGS, "加速设置"))
                 .child(styled_menu_item_checked(
                     move || store::proxy_mode() == ProxyMode::Hosts443,
-                    "Hosts 443 反代模式",
+                    "Hosts 代理模式",
                     || store::set_proxy_mode(ProxyMode::Hosts443),
                 ))
                 .child(styled_menu_item_checked(
@@ -136,7 +136,7 @@ fn status_strip() -> impl IntoElement {
                 .child(
                     text(move || {
                         let mode_str = match store::proxy_mode() {
-                            ProxyMode::Hosts443 => "Hosts 443".to_owned(),
+                            ProxyMode::Hosts443 => "Hosts".to_owned(),
                             ProxyMode::SystemProxy => {
                                 format!("系统代理 :{}", store::accel_config().system_proxy_port)
                             }

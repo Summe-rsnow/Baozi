@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub enum ProxyMode {
     /// Mode A: Managed `# Baozi-Start`..`# Baozi-End` Hosts entries + local 127.0.0.1:443 TLS reverse proxy.
     #[default]
+    #[serde(alias = "Hosts")]
     Hosts443,
     /// Mode B: Zero-admin Windows HKCU System Proxy + local HTTP/HTTPS CONNECT MITM proxy (Steam-only).
     SystemProxy,

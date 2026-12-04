@@ -139,3 +139,48 @@ pub fn SeededFarmingSummaryTestApp() -> impl IntoElement {
     });
     root
 }
+
+/// Headless-test root component seeded with an active farming session to verify
+/// pinned active games and per-game drop/remaining status badges.
+#[doc(hidden)]
+#[component]
+pub fn SeededActiveFarmingTestApp() -> impl IntoElement {
+    let root = app_root(true);
+    let mut dropped_by_app = std::collections::HashMap::new();
+    dropped_by_app.insert(730, 2);
+    store::seed_farming_snapshot_for_test(farming::FarmingSnapshot {
+        running: true,
+        scanning: false,
+        active_app_ids: vec![730],
+        games: vec![
+            farming::BadgeGame {
+                app_id: 570,
+                name: "Queued Over 2h".into(),
+                cards_remaining: 4,
+                hours_played: 5.0,
+                manual: false,
+            },
+            farming::BadgeGame {
+                app_id: 620,
+                name: "Queued Under 2h".into(),
+                cards_remaining: 3,
+                hours_played: 0.8,
+                manual: false,
+            },
+            farming::BadgeGame {
+                app_id: 730,
+                name: "Active CS2".into(),
+                cards_remaining: 1,
+                hours_played: 3.5,
+                manual: false,
+            },
+        ],
+        total_cards_remaining: 8,
+        cards_dropped_session: 2,
+        dropped_by_app,
+        last_scan_time: Some("12:00:00".into()),
+        last_error: None,
+        next_check_secs: Some(60),
+    });
+    root
+}

@@ -154,9 +154,72 @@ pub struct FarmingSnapshot {
     pub games: Vec<BadgeGame>,
     pub total_cards_remaining: u32,
     pub cards_dropped_session: u32,
+    pub dropped_by_app: HashMap<u32, u32>,
     pub last_scan_time: Option<String>,
     pub last_error: Option<String>,
     pub next_check_secs: Option<u64>,
+}
+
+/// Counts remaining card drops across eligible (non-manual, non-blacklisted) games.
+pub fn count_eligible_remaining_cards(games: &[BadgeGame], blacklist: &[u32]) -> u32 {
+    games
+        .iter()
+        .filter(|g| !g.manual && !blacklist.contains(&g.app_id))
+        .map(|g| g.cards_remaining)
+        .sum()
+}
+
+/// Reconciles a freshly scanned badge list against the previous card counts,
+/// only counting drops on apps that have actually been idled during this session
+/// (ASF-style guard against false drops from refunded/removed/unidled games).
+pub fn reconcile_scan_drops(
+    prev_cards_by_app: &mut HashMap<u32, u32>,
+    dropped_by_app: &mut HashMap<u32, u32>,
+    game_names: &mut HashMap<u32, String>,
+    idled_apps: &HashSet<u32>,
+    scanned_games: &[BadgeGame],
+) -> u32 {
+    let mut dropped_now = 0u32;
+    let mut new_map: HashMap<u32, u32> = HashMap::new();
+    for g in scanned_games {
+        game_names.insert(g.app_id, g.name.clone());
+        new_map.insert(g.app_id, g.cards_remaining);
+    }
+    for (&app_id, &prev_cards) in prev_cards_by_app.iter() {
+        let cur_cards = new_map.get(&app_id).copied().unwrap_or(0);
+        if prev_cards > cur_cards && idled_apps.contains(&app_id) {
+            let delta = prev_cards - cur_cards;
+            dropped_now += delta;
+            *dropped_by_app.entry(app_id).or_insert(0) += delta;
+        }
+    }
+    *prev_cards_by_app = new_map;
+    dropped_now
+}
+
+/// Computes the ASF-aligned adaptive check interval in seconds.
+fn effective_check_interval_secs(
+    settings: &FarmingSettings,
+    games: &[BadgeGame],
+    fast_recheck_pending: bool,
+) -> u64 {
+    let base = settings.check_interval_secs.clamp(60, 1800);
+    if fast_recheck_pending {
+        return base.min(60);
+    }
+    if settings.strategy == FarmingStrategy::Smart {
+        let near_two_hours = games.iter().any(|g| {
+            !g.manual
+                && !settings.blacklist_app_ids.contains(&g.app_id)
+                && g.cards_remaining > 0
+                && g.hours_played < REFUND_THRESHOLD_HOURS
+                && g.hours_played >= REFUND_THRESHOLD_HOURS - 0.25
+        });
+        if near_two_hours {
+            return base.min(120);
+        }
+    }
+    base
 }
 
 /// Pure scheduler choosing which AppIDs should be actively idled right now.
@@ -246,11 +309,22 @@ struct FarmerRuntime {
     handle: Option<thread::JoinHandle<()>>,
 }
 
+#[derive(Default)]
+struct SessionTracking {
+    active: bool,
+    prev_cards_by_app: HashMap<u32, u32>,
+    dropped_by_app: HashMap<u32, u32>,
+    idled_apps: HashSet<u32>,
+    game_names: HashMap<u32, String>,
+    fast_recheck_pending: bool,
+}
+
 struct CardFarmerInner {
     snapshot: Mutex<FarmingSnapshot>,
     logs: Mutex<VecDeque<FarmingLogEntry>>,
     log_seq: Mutex<u64>,
     session_seq: Mutex<u64>,
+    session_tracking: Mutex<SessionTracking>,
     completed_summary: Mutex<Option<FarmingSessionSummary>>,
     pool: Mutex<IdlerPool>,
     runtime: Mutex<Option<FarmerRuntime>>,
@@ -279,6 +353,7 @@ impl CardFarmer {
                 logs: Mutex::new(VecDeque::with_capacity(MAX_FARMING_LOG_LINES)),
                 log_seq: Mutex::new(1),
                 session_seq: Mutex::new(1),
+                session_tracking: Mutex::new(SessionTracking::default()),
                 completed_summary: Mutex::new(None),
                 pool: Mutex::new(IdlerPool::new()),
                 runtime: Mutex::new(None),
@@ -344,6 +419,7 @@ impl CardFarmer {
     /// Syncs settings, Steam path, and DoH URL into the farmer engine (including live manual AppIDs).
     pub fn sync_config(&self, settings: FarmingSettings, steam_dir: Option<PathBuf>, doh_url: String) {
         let manual_ids = settings.manual_app_ids.clone();
+        let blacklist = settings.blacklist_app_ids.clone();
         if let Ok(mut g) = self.inner.settings.lock() {
             *g = settings;
         }
@@ -361,7 +437,7 @@ impl CardFarmer {
                 .cloned()
                 .collect();
             snap.games = merge_scanned_and_manual_games(scanned_only, &manual_ids);
-            snap.total_cards_remaining = snap.games.iter().map(|g| g.cards_remaining).sum();
+            snap.total_cards_remaining = count_eligible_remaining_cards(&snap.games, &blacklist);
         }
     }
 
@@ -396,14 +472,50 @@ impl CardFarmer {
                     scan.games.clone(),
                     &settings.manual_app_ids,
                 );
-                let total_cards: u32 = merged.iter().map(|g| g.cards_remaining).sum();
-                let count_games = scan.games.len();
+                let total_cards =
+                    count_eligible_remaining_cards(&merged, &settings.blacklist_app_ids);
+                let count_games = scan
+                    .games
+                    .iter()
+                    .filter(|g| !settings.blacklist_app_ids.contains(&g.app_id))
+                    .count();
                 let now_str = Local::now().format("%H:%M:%S").to_string();
+
+                let (dropped_now, dropped_map_snapshot) =
+                    if let Ok(mut tracking) = self.inner.session_tracking.lock() {
+                        if tracking.active {
+                            let SessionTracking {
+                                prev_cards_by_app,
+                                dropped_by_app,
+                                idled_apps,
+                                game_names,
+                                fast_recheck_pending,
+                                ..
+                            } = &mut *tracking;
+                            let delta = reconcile_scan_drops(
+                                prev_cards_by_app,
+                                dropped_by_app,
+                                game_names,
+                                idled_apps,
+                                &scan.games,
+                            );
+                            *fast_recheck_pending = delta > 0;
+                            (delta, Some(dropped_by_app.clone()))
+                        } else {
+                            (0, None)
+                        }
+                    } else {
+                        (0, None)
+                    };
 
                 if let Ok(mut snap) = self.inner.snapshot.lock() {
                     snap.scanning = false;
                     snap.games = merged;
                     snap.total_cards_remaining = total_cards;
+                    if let Some(map) = dropped_map_snapshot {
+                        snap.cards_dropped_session += dropped_now;
+                        snap.dropped_by_app = map;
+                    }
                     snap.last_scan_time = Some(now_str);
                     snap.last_error = None;
                 }
@@ -414,6 +526,23 @@ impl CardFarmer {
                         scan.pages_scanned, count_games, total_cards
                     ),
                 );
+                if scan.pages_scanned < scan.total_pages {
+                    self.push_log(
+                        "warn",
+                        format!(
+                            "徽章页数过多（共 {} 页），本次仅扫描前 {} 页",
+                            scan.total_pages, scan.pages_scanned
+                        ),
+                    );
+                }
+                if dropped_now > 0 {
+                    self.push_log(
+                        "info",
+                        format!(
+                            "检测到新掉落 {dropped_now} 张 Steam 集换式卡牌！将在 60s 后加快复查"
+                        ),
+                    );
+                }
                 Ok(scan)
             }
             Err(err) => {
@@ -461,6 +590,7 @@ impl CardFarmer {
             snap.running = true;
             snap.last_error = None;
             snap.cards_dropped_session = 0;
+            snap.dropped_by_app.clear();
             snap.next_check_secs = None;
         }
 
@@ -534,10 +664,6 @@ impl CardFarmer {
         finished: Arc<(Mutex<bool>, Condvar)>,
     ) {
         let session_started_at = Instant::now();
-        let mut prev_cards_by_app: HashMap<u32, u32> = HashMap::new();
-        let mut game_names: HashMap<u32, String> = HashMap::new();
-        let mut dropped_by_app: HashMap<u32, u32> = HashMap::new();
-        let mut idled_apps: HashSet<u32> = HashSet::new();
         let mut finish_reason = FarmingFinishReason::StoppedByUser;
         let mut notified_smart_single = false;
         let mut consecutive_steam_missing: u8 = 0;
@@ -545,27 +671,28 @@ impl CardFarmer {
 
         self.push_log("info", "原生自动挂卡已启动（直连本地 Steam 客户端，零 ASF 依赖）");
 
-        // Seed baseline names & card counts from existing snapshot first
-        if let Ok(snap) = self.inner.snapshot.lock() {
-            for g in &snap.games {
-                game_names.insert(g.app_id, g.name.clone());
-                if !g.manual {
-                    prev_cards_by_app.insert(g.app_id, g.cards_remaining);
+        // Initialize shared session tracking so both periodic and manual badge scans
+        // update drop counts atomically without double-counting or false drops.
+        if let Ok(mut tracking) = self.inner.session_tracking.lock() {
+            *tracking = SessionTracking {
+                active: true,
+                ..SessionTracking::default()
+            };
+            if let Ok(snap) = self.inner.snapshot.lock() {
+                for g in &snap.games {
+                    tracking.game_names.insert(g.app_id, g.name.clone());
+                    if !g.manual {
+                        tracking.prev_cards_by_app.insert(g.app_id, g.cards_remaining);
+                    }
                 }
             }
         }
 
-        // Initial badge scan if session is configured
+        // Initial badge scan if session is configured (idled_apps is empty so this seeds
+        // a clean baseline without counting pre-session changes as drops).
         let has_session = self.inner.settings.lock().unwrap().session.is_configured();
-        if has_session
-            && !stop_flag.load(Ordering::Relaxed)
-            && let Ok(scan) = self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)))
-        {
-            prev_cards_by_app.clear();
-            for g in &scan.games {
-                game_names.insert(g.app_id, g.name.clone());
-                prev_cards_by_app.insert(g.app_id, g.cards_remaining);
-            }
+        if has_session && !stop_flag.load(Ordering::Relaxed) {
+            let _ = self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)));
         }
 
         let mut last_scan = Instant::now();
@@ -595,33 +722,21 @@ impl CardFarmer {
                 (s, d)
             };
 
-            let check_interval = Duration::from_secs(settings.check_interval_secs.clamp(60, 1800));
+            let current_games_for_interval = self.inner.snapshot.lock().unwrap().games.clone();
+            let fast_recheck = self
+                .inner
+                .session_tracking
+                .lock()
+                .map(|t| t.fast_recheck_pending)
+                .unwrap_or(false);
+            let check_interval = Duration::from_secs(effective_check_interval_secs(
+                &settings,
+                &current_games_for_interval,
+                fast_recheck,
+            ));
+
             if settings.session.is_configured() && last_scan.elapsed() >= check_interval {
-                if let Ok(scan) =
-                    self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)))
-                {
-                    let mut dropped_now = 0u32;
-                    let mut new_map: HashMap<u32, u32> = HashMap::new();
-                    for g in &scan.games {
-                        game_names.insert(g.app_id, g.name.clone());
-                        new_map.insert(g.app_id, g.cards_remaining);
-                    }
-                    for (&app_id, &prev_cards) in &prev_cards_by_app {
-                        let cur_cards = new_map.get(&app_id).copied().unwrap_or(0);
-                        if prev_cards > cur_cards {
-                            let delta = prev_cards - cur_cards;
-                            dropped_now += delta;
-                            *dropped_by_app.entry(app_id).or_insert(0) += delta;
-                        }
-                    }
-                    prev_cards_by_app = new_map;
-                    if dropped_now > 0 {
-                        if let Ok(mut snap) = self.inner.snapshot.lock() {
-                            snap.cards_dropped_session += dropped_now;
-                        }
-                        self.push_log("info", format!("检测到新掉落 {dropped_now} 张 Steam 集换式卡牌！"));
-                    }
-                }
+                let _ = self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)));
                 last_scan = Instant::now();
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
@@ -629,8 +744,10 @@ impl CardFarmer {
             }
 
             let games = self.inner.snapshot.lock().unwrap().games.clone();
-            for g in &games {
-                game_names.insert(g.app_id, g.name.clone());
+            if let Ok(mut tracking) = self.inner.session_tracking.lock() {
+                for g in &games {
+                    tracking.game_names.insert(g.app_id, g.name.clone());
+                }
             }
             let desired = select_apps_to_idle(
                 &games,
@@ -685,16 +802,35 @@ impl CardFarmer {
 
             match sync_res {
                 (Ok(report), alive) => {
-                    for &app_id in &report.started {
-                        idled_apps.insert(app_id);
-                        let name = game_names
-                            .get(&app_id)
-                            .map(String::as_str)
-                            .unwrap_or("未知游戏");
+                    let started_names: Vec<(u32, String)> =
+                        if let Ok(mut tracking) = self.inner.session_tracking.lock() {
+                            for &app_id in &report.started {
+                                tracking.idled_apps.insert(app_id);
+                            }
+                            for &app_id in &alive {
+                                tracking.idled_apps.insert(app_id);
+                            }
+                            report
+                                .started
+                                .iter()
+                                .map(|&app_id| {
+                                    let name = tracking
+                                        .game_names
+                                        .get(&app_id)
+                                        .cloned()
+                                        .unwrap_or_else(|| "未知游戏".to_string());
+                                    (app_id, name)
+                                })
+                                .collect()
+                        } else {
+                            report
+                                .started
+                                .iter()
+                                .map(|&app_id| (app_id, "未知游戏".to_string()))
+                                .collect()
+                        };
+                    for (app_id, name) in started_names {
                         self.push_log("info", format!("开始模拟运行：{name} (AppID {app_id})"));
-                    }
-                    for &app_id in &alive {
-                        idled_apps.insert(app_id);
                     }
                     for app_id in report.stopped {
                         self.push_log("info", format!("已停止运行：AppID {app_id}"));
@@ -773,6 +909,19 @@ impl CardFarmer {
             );
         }
 
+        let (dropped_by_app, idled_apps_count, game_names) =
+            if let Ok(mut tracking) = self.inner.session_tracking.lock() {
+                tracking.active = false;
+                tracking.fast_recheck_pending = false;
+                (
+                    tracking.dropped_by_app.clone(),
+                    tracking.idled_apps.len(),
+                    tracking.game_names.clone(),
+                )
+            } else {
+                (HashMap::new(), 0, HashMap::new())
+            };
+
         let (cards_dropped, remaining_cards) = {
             let mut snap = self.inner.snapshot.lock().unwrap();
             let dropped = snap.cards_dropped_session;
@@ -813,7 +962,7 @@ impl CardFarmer {
                 cards_dropped,
                 duration_secs: session_started_at.elapsed().as_secs(),
                 remaining_cards,
-                games_idled_count: idled_apps.len(),
+                games_idled_count: idled_apps_count,
                 dropped_games,
                 finish_reason,
             };
@@ -890,6 +1039,51 @@ mod tests {
         assert!(!merged[0].manual);
         assert_eq!(merged[1].app_id, 570);
         assert!(merged[1].manual);
+    }
+
+    #[test]
+    fn eligible_card_count_excludes_blacklisted_and_manual_games() {
+        let mut games = vec![game(100, 3, 2.5), game(200, 4, 1.0)];
+        games.push(BadgeGame {
+            app_id: 300,
+            name: "Manual".into(),
+            cards_remaining: 2,
+            hours_played: 0.0,
+            manual: true,
+        });
+        assert_eq!(count_eligible_remaining_cards(&games, &[200]), 3);
+        assert_eq!(count_eligible_remaining_cards(&games, &[]), 7);
+    }
+
+    #[test]
+    fn reconcile_scan_drops_only_counts_idled_apps_and_never_double_counts() {
+        let mut prev = HashMap::from([(100, 3), (200, 4)]);
+        let mut dropped = HashMap::new();
+        let mut names = HashMap::new();
+        let idled = HashSet::from([100]);
+
+        // App 100 (idled) dropped 1 card; App 200 (not idled) disappeared (e.g. refunded)
+        let first_delta = reconcile_scan_drops(
+            &mut prev,
+            &mut dropped,
+            &mut names,
+            &idled,
+            &[game(100, 2, 3.0)],
+        );
+        assert_eq!(first_delta, 1);
+        assert_eq!(dropped.get(&100), Some(&1));
+        assert_eq!(dropped.get(&200), None);
+
+        // Second scan with same data must report 0 (no double-counting)
+        let second_delta = reconcile_scan_drops(
+            &mut prev,
+            &mut dropped,
+            &mut names,
+            &idled,
+            &[game(100, 2, 3.1)],
+        );
+        assert_eq!(second_delta, 0);
+        assert_eq!(dropped.get(&100), Some(&1));
     }
 
     #[test]

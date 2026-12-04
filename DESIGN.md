@@ -35,7 +35,7 @@ All presentation code in `src/` consumes colors strictly via `nsh_base::theme()`
 - **Window Model v2 (`bento::shell::desktop_window`)**:
   - `window().id("main")` with `920×620` minimum bounds, `44px` hidden native title bar, `close_on_press = false`, automatic `on_reopen` restore/focus for `singleInstance: true`, and `register_quit_cleanup` restoring Hosts/SystemProxy and stopping local card-farming workers cleanly on quit.
 - **Title Bar (`44px` via `bento::shell::title_bar_shell`)**:
-  - **Left**: Clickable Baozi brand lockup + `v1.0.2` pill (opens About & Update Checker dialog).
+  - **Left**: Clickable Baozi brand lockup + `v1.0.3` pill (opens About & Update Checker dialog).
   - **Center**: Calm drag area; surfaces a quiet `加速中` badge only while acceleration is actively running.
   - **Right**: `System / Light / Dark` segmented appearance switcher + native window controls.
 - **Left Navigation Rail (`76px` via `ui::nav_rail_item`)**:

@@ -27,8 +27,8 @@ use crate::accelerator::config::{DEFAULT_STEAM_FRONT_DOMAIN, FALLBACK_STEAM_FRON
 use crate::accelerator::doh::DohResolver;
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const MAX_BADGE_PAGES: u32 = 25;
-const MAX_TOTAL_SCAN_SECS: u64 = 45;
+const MAX_BADGE_PAGES: u32 = 100;
+const MAX_TOTAL_SCAN_SECS: u64 = 90;
 const SCAN_CANCELLED_ERR: &str = "扫描已取消";
 
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
@@ -158,6 +158,7 @@ pub struct BadgePageParsed {
 pub struct BadgeScanResult {
     pub games: Vec<BadgeGame>,
     pub pages_scanned: u32,
+    pub total_pages: u32,
 }
 
 /// Fetches all pages of the authenticated user's Steam Badges and returns games with card drops > 0.
@@ -217,7 +218,8 @@ pub fn fetch_card_drop_games_cancellable(
         }
 
         let mut all_games = first.games;
-        let max_page = first.max_page.clamp(1, MAX_BADGE_PAGES);
+        let total_pages = first.max_page.max(1);
+        let max_page = total_pages.clamp(1, MAX_BADGE_PAGES);
         let mut pages_scanned = 1u32;
 
         for page in 2..=max_page {
@@ -295,6 +297,7 @@ pub fn fetch_card_drop_games_cancellable(
         Ok(BadgeScanResult {
             games: all_games,
             pages_scanned,
+            total_pages,
         })
     })
 }
@@ -611,9 +614,9 @@ fn extract_path_and_query(location: &str) -> String {
 pub fn parse_badges_html(html: &str) -> BadgePageParsed {
     let re_appid = Regex::new(r#"(?i)(?:/gamecards/|steam://run/)(\d+)"#).unwrap();
     let re_drops_en = Regex::new(r#"(?i)(\d+)\s+card\s+drops?\s+remaining"#).unwrap();
-    let re_drops_zh = Regex::new(r#"剩余\s*(\d+)\s*张"#).unwrap();
+    let re_drops_zh = Regex::new(r#"(?:剩余|剩餘)\s*(\d+)\s*(?:张|張)"#).unwrap();
     let re_hours_en = Regex::new(r#"(?i)([\d,.]+)\s*hrs?\s+on\s+record"#).unwrap();
-    let re_hours_zh = Regex::new(r#"已玩\s*([\d,.]+)\s*小时"#).unwrap();
+    let re_hours_zh = Regex::new(r#"已(?:遊|游)?玩\s*([\d,.]+)\s*(?:小时|小時)"#).unwrap();
     let re_title = Regex::new(r#"(?is)<div\s+class="badge_title"[^>]*>(.*?)</div>"#).unwrap();
     let re_tags = Regex::new(r#"(?s)<[^>]*>"#).unwrap();
     let re_page = Regex::new(r#"(?i)[?&]p=(\d+)"#).unwrap();
@@ -765,6 +768,34 @@ mod tests {
             "76561198000000020%7C%7CeyJ0eXAiOiJKV1QifQ"
         );
         assert_eq!(s.steam_id64().as_deref(), Some("76561198000000020"));
+    }
+
+    #[test]
+    fn parses_badges_html_simplified_and_traditional_chinese() {
+        let html = r#"
+<div class="badges_sheet">
+  <div class="badge_row is_link">
+    <a class="badge_row_overlay" href="https://steamcommunity.com/profiles/76561198000000001/gamecards/570/"></a>
+    <div class="badge_title">Dota 2</div>
+    <div class="badge_title_stats_playtime">已玩 12.5 小时</div>
+    <div class="card_drop_info_body"><span class="progress_info_bold">剩余 4 张卡牌掉落</span></div>
+  </div>
+  <div class="badge_row is_link">
+    <a class="badge_row_overlay" href="https://steamcommunity.com/profiles/76561198000000001/gamecards/400/"></a>
+    <div class="badge_title">Portal</div>
+    <div class="badge_title_stats_playtime">已遊玩 1.8 小時</div>
+    <div class="card_drop_info_body"><span class="progress_info_bold">剩餘 2 張卡片掉落</span></div>
+  </div>
+</div>
+"#;
+        let parsed = parse_badges_html(html);
+        assert_eq!(parsed.games.len(), 2);
+        assert_eq!(parsed.games[0].app_id, 570);
+        assert_eq!(parsed.games[0].cards_remaining, 4);
+        assert!((parsed.games[0].hours_played - 12.5).abs() < 0.01);
+        assert_eq!(parsed.games[1].app_id, 400);
+        assert_eq!(parsed.games[1].cards_remaining, 2);
+        assert!((parsed.games[1].hours_played - 1.8).abs() < 0.01);
     }
 
     #[test]

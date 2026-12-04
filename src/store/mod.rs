@@ -827,6 +827,10 @@ pub fn confirm_remove_account_target() -> Option<SteamAccount> {
     confirm_remove_account_sig().get().0
 }
 
+pub fn confirm_remove_account_target_untracked() -> Option<SteamAccount> {
+    confirm_remove_account_sig().get_untracked().0
+}
+
 pub fn request_remove_account(account: SteamAccount) {
     confirm_remove_account_sig().set(ConfirmRemoveAccountState(Some(account)));
 }
@@ -857,6 +861,12 @@ pub fn seed_farming_summary_for_test(summary: FarmingSessionSummary) {
     if summary.cards_dropped > 0 {
         farming_summary_dialog_sig().set(FarmingSummaryDialogState(Some(summary)));
     }
+}
+
+/// Seeds a live farming snapshot directly in test mode for headless UI verification.
+#[doc(hidden)]
+pub fn seed_farming_snapshot_for_test(snapshot: crate::farming::FarmingSnapshot) {
+    farming_snapshot_sig().set(FarmingSnapshotState(snapshot));
 }
 
 pub fn any_dialog_open() -> bool {

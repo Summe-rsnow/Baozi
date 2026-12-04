@@ -95,11 +95,11 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
 fn toggles_steam_group_and_switches_accelerator_modes() -> Result<(), String> {
     let mut app = start_desktop()?;
     app.press("网络加速")?;
-    app.wait_for("Hosts 443 · 已选 6/6 项")?;
+    app.wait_for("Hosts · 已选 6/6 项")?;
 
     // Toggle off Steam 社区 group checkbox (accessibility label matches group label)
     app.press("Steam 社区")?;
-    app.wait_for("Hosts 443 · 已选 5/6 项")?;
+    app.wait_for("Hosts · 已选 5/6 项")?;
 
     // Switch proxy mode via 加速设置 menu
     app.press("加速设置")?;
@@ -277,6 +277,74 @@ fn renders_and_dismisses_farming_summary_dialog_when_cards_dropped() -> Result<(
     app.press("知道了")?;
     app.wait_for("登录新账号")?;
     assert!(!app.shows("挂卡结束总结"));
+
+    Ok(())
+}
+
+#[test]
+fn removes_account_via_confirm_dialog_without_stuck_busy_state() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededAccountsTestApp>());
+    cfg.viewport = Size::new(Points(1040.0), Points(680.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("Alpha")?;
+
+    app.press("账号操作菜单 >> nth=0")?;
+    app.wait_for("移除登录记录…")?;
+    app.press("移除登录记录…")?;
+    app.wait_for("确认移除登录记录：Alpha")?;
+    app.press("确认移除")?;
+
+    // Dialog closes, Alpha is removed, remaining accounts stay visible, and toolbar buttons remain enabled
+    app.wait_for("共 2 个本地账号")?;
+    assert!(!app.shows("确认移除登录记录：Alpha"));
+    assert!(!app.shows("Alpha"));
+    assert!(app.shows("Beta"));
+    assert!(app.shows("Gamma"));
+    app.press("刷新")?;
+
+    Ok(())
+}
+
+#[test]
+fn pins_active_farming_games_and_displays_drop_status() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededActiveFarmingTestApp>());
+    cfg.viewport = Size::new(Points(1040.0), Points(680.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("Baozi")?;
+
+    app.press("自动挂卡")?;
+    app.wait_for("正在挂卡 (1)")?;
+    assert!(app.shows("等待挂卡 (2)"));
+    assert!(app.shows("Active CS2"));
+    assert!(app.shows("已掉 2 张"));
+    assert!(app.shows("剩余 1 张"));
+    assert!(app.shows("挂机中"));
+    assert!(app.shows("未满 2h"));
+    assert!(app.shows("排队中"));
+    assert!(app.shows("剩余 8 张卡 · 本次已掉 2 张 · 60s 后复查"));
+
+    // Verify Active CS2 is visually pinned above Queued Over 2h
+    let layout = app.screen().layout_nodes();
+    let active_id = app.screen().id("Active CS2")?;
+    let queued_id = app.screen().id("Queued Over 2h")?;
+    let y_active = layout
+        .iter()
+        .find(|n| n.id == active_id)
+        .map(|n| n.bounds.origin.y.0)
+        .ok_or("Active CS2 bounds missing")?;
+    let y_queued = layout
+        .iter()
+        .find(|n| n.id == queued_id)
+        .map(|n| n.bounds.origin.y.0)
+        .ok_or("Queued Over 2h bounds missing")?;
+    assert!(
+        y_active < y_queued,
+        "Expected active game ({y_active}) to be pinned above queued game ({y_queued})"
+    );
 
     Ok(())
 }

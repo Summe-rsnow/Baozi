@@ -151,7 +151,7 @@ fn title_bar() -> impl IntoElement {
         .child(when(store::is_accel_running, || {
             status_badge(
                 move || match store::proxy_mode() {
-                    ProxyMode::Hosts443 => "加速中 · Hosts 443",
+                    ProxyMode::Hosts443 => "加速中 · Hosts",
                     ProxyMode::SystemProxy => "加速中 · 系统代理",
                 },
                 ValueTone::Ok,
