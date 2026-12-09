@@ -5,7 +5,10 @@ pub mod matcher;
 pub mod parser;
 pub mod presets;
 
-pub use inject::{build_gm_shim_script, inject_scripts_into_html, GM_XHR_ENDPOINT};
+pub use inject::{
+    build_gm_shim_script, build_gm_shim_script_with_token, inject_scripts_into_html,
+    inject_scripts_into_html_with_token, GM_XHR_ENDPOINT, GM_XHR_TOKEN_HEADER,
+};
 pub use matcher::{pattern_matches_url, url_matches_script};
 pub use parser::{apply_custom_name_to_source, parse_userscript, UserScript};
 pub use presets::built_in_steam_scripts;

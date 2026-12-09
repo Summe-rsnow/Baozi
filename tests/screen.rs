@@ -348,3 +348,19 @@ fn pins_active_farming_games_and_displays_drop_status() -> Result<(), String> {
 
     Ok(())
 }
+
+#[test]
+fn settings_view_uses_bento_close_behavior_selector_and_updates_preferences() -> Result<(), String> {
+    let mut app = start_desktop()?;
+    app.press("设置")?;
+    app.wait_for("点击关闭按钮时")?;
+    assert!(app.shows("每次询问"));
+    assert!(app.shows("最小化到托盘"));
+    assert!(app.shows("直接退出应用"));
+
+    app.press("直接退出应用")?;
+    app.press("每次询问")?;
+    app.press("最小化到托盘")?;
+
+    Ok(())
+}

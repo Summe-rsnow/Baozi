@@ -18,7 +18,7 @@ pub fn nav_rail_item(
     label: &'static str,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    base_button()
+    let mut btn = base_button()
         .on_press(on_press)
         .selected(selected)
         .accessibility_label(label)
@@ -40,10 +40,13 @@ pub fn nav_rail_item(
                 }
             })
         })
-        .active(|s| s.scale(0.96))
         .transition_transform()
-        .duration(MOTION_FAST_MS)
-        .focus_visible(focus_ring)
+        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
+        .focus_visible(focus_ring);
+    if !reduce_motion() {
+        btn = btn.active(|s| s.scale(0.96));
+    }
+    btn
         .child(when(selected, || {
             view()
                 .absolute()
@@ -167,7 +170,7 @@ pub fn underline_tab(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    base_button()
+    let mut btn = base_button()
         .on_press(on_press)
         .selected(active)
         .h(px(34.0))
@@ -178,10 +181,13 @@ pub fn underline_tab(
         .justify_center()
         .rounded(px(6.0))
         .hover(|s| s.bg(move || theme().muted))
-        .active(|s| s.scale(0.98))
         .transition_transform()
-        .duration(MOTION_FAST_MS)
-        .focus_visible(focus_ring)
+        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
+        .focus_visible(focus_ring);
+    if !reduce_motion() {
+        btn = btn.active(|s| s.scale(0.98));
+    }
+    btn
         .child(
             text(label)
                 .text_sm()
@@ -277,7 +283,7 @@ pub fn action_busy_with_icon(
     busy: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let base = base_button()
+    let mut base = base_button()
         .on_press(on_press)
         .disabled(busy)
         .busy(busy)
@@ -289,10 +295,12 @@ pub fn action_busy_with_icon(
         .gap_1p5()
         .rounded(radius)
         .transition_transform()
-        .duration(MOTION_FAST_MS)
-        .active(|s| s.scale(0.97))
+        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.45));
+    if !reduce_motion() {
+        base = base.active(|s| s.scale(0.97));
+    }
 
     match kind {
         ButtonKind::Primary => base

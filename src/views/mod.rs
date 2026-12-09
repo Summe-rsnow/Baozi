@@ -23,39 +23,6 @@ use nsh_core::prelude::*;
 
 use crate::ui::card;
 
-/// Two-column setting row with title/description on the left and a control on the right.
-pub fn setting_row(
-    title: &'static str,
-    description: &'static str,
-    control: impl IntoElement,
-) -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .py_1()
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(
-                    text(title)
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().foreground),
-                )
-                .child(
-                    text(description)
-                        .text_xs()
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
-        .child(view().flex_shrink_0().child(control))
-}
-
 /// Convenience wrapper for a grouped section card with title and optional right action.
 pub fn section_card(
     title: &'static str,

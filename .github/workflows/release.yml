@@ -15,6 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Guard against local Cargo [patch]
+        shell: pwsh
+        run: |
+          if (Select-String -Path Cargo.toml -Pattern '^\s*\[patch\.' -Quiet) {
+            Write-Error "Uncommented [patch] block found in Cargo.toml"
+            exit 1
+          }
+
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install nsh

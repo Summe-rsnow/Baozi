@@ -145,7 +145,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front.clone(),
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
                     id: "steam-store".to_string(),
@@ -166,7 +166,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front.clone(),
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
                     id: "steam-login".to_string(),
@@ -181,7 +181,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front.clone(),
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
                     id: "steam-image-cdn".to_string(),
@@ -205,7 +205,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front.clone(),
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
                     id: "steam-chat".to_string(),
@@ -217,7 +217,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front.clone(),
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
                     id: "steam-update-workshop".to_string(),
@@ -234,7 +234,7 @@ impl AcceleratorConfig {
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
                     sni_override: front,
-                    ignore_ssl_cert_verification: true,
+                    ignore_ssl_cert_verification: false,
                 },
             ],
         }

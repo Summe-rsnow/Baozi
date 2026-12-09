@@ -1,5 +1,7 @@
 //! Isolated GM_* runtime shim generator and HTML `<script>` injection pipeline.
 
+use std::sync::LazyLock;
+
 use regex::Regex;
 use serde_json::json;
 
@@ -8,10 +10,23 @@ use super::{url_matches_script, UserScript};
 /// Local proxy path intercepted for CORS-free `GM_xmlhttpRequest` calls.
 pub const GM_XHR_ENDPOINT: &str = "/__baozi__/gm_xhr";
 
+/// Per-session HTTP header authenticating `GM_xmlhttpRequest` bridge calls.
+pub const GM_XHR_TOKEN_HEADER: &str = "X-Baozi-Token";
+
+static META_CSP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy(?:-report-only)?["']?[^>]*>"#)
+        .expect("valid meta CSP regex")
+});
+
+/// Generates an isolated IIFE runtime wrapping `script` without a session bridge token.
+pub fn build_gm_shim_script(script: &UserScript) -> String {
+    build_gm_shim_script_with_token(script, None)
+}
+
 /// Generates an isolated IIFE runtime wrapping `script` and exposing:
 /// `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`,
 /// `GM_xmlhttpRequest`, `GM_info`, `GM`, and `unsafeWindow`.
-pub fn build_gm_shim_script(script: &UserScript) -> String {
+pub fn build_gm_shim_script_with_token(script: &UserScript, gm_xhr_token: Option<&str>) -> String {
     let script_id_json =
         serde_json::to_string(&script.id).unwrap_or_else(|_| "\"baozi-script\"".to_string());
     let gm_info_json = serde_json::to_string(&json!({
@@ -34,12 +49,15 @@ pub fn build_gm_shim_script(script: &UserScript) -> String {
 
     let xhr_endpoint_json =
         serde_json::to_string(GM_XHR_ENDPOINT).unwrap_or_else(|_| "\"/__baozi__/gm_xhr\"".into());
+    let xhr_token_json =
+        serde_json::to_string(gm_xhr_token.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
 
     format!(
         r#"(function(unsafeWindow) {{
   "use strict";
   var __baoziScriptId = {script_id_json};
   var __baoziPrefix = "baozi_gm::" + __baoziScriptId + "::";
+  var __baoziXhrToken = {xhr_token_json};
   var GM_info = {gm_info_json};
 
   function GM_addStyle(css) {{
@@ -112,9 +130,14 @@ pub fn build_gm_shim_script(script: &UserScript) -> String {
       timeout_ms: timeoutMs
     }};
 
+    var reqHeaders = {{ "Content-Type": "application/json" }};
+    if (__baoziXhrToken) {{
+      reqHeaders["{GM_XHR_TOKEN_HEADER}"] = __baoziXhrToken;
+    }}
+
     fetch({xhr_endpoint_json}, {{
       method: "POST",
-      headers: {{ "Content-Type": "application/json" }},
+      headers: reqHeaders,
       body: JSON.stringify(payload),
       signal: controller ? controller.signal : undefined
     }}).then(function(res) {{
@@ -180,13 +203,24 @@ pub fn build_gm_shim_script(script: &UserScript) -> String {
 }
 
 /// Injects all enabled `scripts` matching `url` into `html`, returning `(modified_html, injected_count)`.
-///
-/// - Scripts with `run_at == "document-start"` are injected before `</head>` (case-insensitive).
-/// - All other scripts are injected before `</body>` (case-insensitive).
 pub fn inject_scripts_into_html(
     html: &str,
     url: &str,
     scripts: &[UserScript],
+) -> (String, usize) {
+    inject_scripts_into_html_with_token(html, url, scripts, None)
+}
+
+/// Injects all enabled `scripts` matching `url` into `html`, embedding `gm_xhr_token` into the
+/// generated `GM_xmlhttpRequest` runtime bridge.
+///
+/// - Scripts with `run_at == "document-start"` are injected before `</head>` (case-insensitive).
+/// - All other scripts are injected before `</body>` (case-insensitive).
+pub fn inject_scripts_into_html_with_token(
+    html: &str,
+    url: &str,
+    scripts: &[UserScript],
+    gm_xhr_token: Option<&str>,
 ) -> (String, usize) {
     let matched: Vec<&UserScript> = scripts
         .iter()
@@ -201,7 +235,7 @@ pub fn inject_scripts_into_html(
     let mut body_block = String::new();
 
     for script in &matched {
-        let tag = render_script_tags(script);
+        let tag = render_script_tags(script, gm_xhr_token);
         if script.run_at.eq_ignore_ascii_case("document-start") {
             head_block.push_str(&tag);
         } else {
@@ -234,7 +268,7 @@ pub fn inject_scripts_into_html(
     (output, matched.len())
 }
 
-fn render_script_tags(script: &UserScript) -> String {
+fn render_script_tags(script: &UserScript, gm_xhr_token: Option<&str>) -> String {
     let mut out = String::new();
     for req in &script.requires {
         let escaped_src = escape_html_attr(req);
@@ -244,7 +278,7 @@ fn render_script_tags(script: &UserScript) -> String {
         ));
     }
 
-    let iife = escape_closing_script_tag(&build_gm_shim_script(script));
+    let iife = escape_closing_script_tag(&build_gm_shim_script_with_token(script, gm_xhr_token));
     out.push_str(&format!(
         "\n<script data-baozi-script=\"{}\">\n{iife}\n</script>\n",
         escape_html_attr(&script.id)
@@ -296,10 +330,7 @@ fn strip_meta_csp_tags(html: &str) -> String {
     if !html.to_ascii_lowercase().contains("content-security-policy") {
         return html.to_string();
     }
-    match Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy(?:-report-only)?["']?[^>]*>"#) {
-        Ok(re) => re.replace_all(html, "").into_owned(),
-        Err(_) => html.to_string(),
-    }
+    META_CSP_RE.replace_all(html, "").into_owned()
 }
 
 /// Finds the first ASCII case-insensitive occurrence of `needle_lower` in `haystack`.

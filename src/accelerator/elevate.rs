@@ -6,9 +6,10 @@
 //! never spawn a duplicate Baozi GUI window when UAC elevation is triggered.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use super::{cert, hosts};
@@ -129,26 +130,18 @@ pub(crate) fn request_restore_hosts_permissions() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn elevated_replace_hosts_file(action: &str, hosts_path: &Path, content: &str) -> Result<(), String> {
-    let staged_hosts = unique_temp_path(action, "hosts");
-    let helper_script = unique_temp_path(action, "ps1");
+    let staged_hosts = create_exclusive_temp_file(action, "hosts", content.as_bytes())
+        .map_err(|e| format!("Failed to stage updated hosts content: {e}"))?;
 
-    fs::write(&staged_hosts, content).map_err(|e| {
-        format!(
-            "Failed to stage updated hosts content to {}: {e}",
-            staged_hosts.display()
-        )
-    })?;
-
-    // Resolve the calling (non-elevated) user's SID so future hosts updates need zero UAC prompts.
-    let user_sid = current_user_sid_windows();
-    let script_body = build_hosts_copy_script(&staged_hosts, hosts_path, user_sid.as_deref());
-    if let Err(e) = fs::write(&helper_script, script_body) {
-        let _ = fs::remove_file(&staged_hosts);
-        return Err(format!(
-            "Failed to write elevated hosts helper script {}: {e}",
-            helper_script.display()
-        ));
-    }
+    // Do not grant permanent Modify ACL on system hosts to non-elevated users.
+    let script_body = build_hosts_copy_script(&staged_hosts, hosts_path, None);
+    let helper_script = match create_exclusive_temp_file(action, "ps1", script_body.as_bytes()) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = fs::remove_file(&staged_hosts);
+            return Err(format!("Failed to write elevated hosts helper script: {e}"));
+        }
+    };
 
     let ps_cmd = build_elevated_powershell_script_command(&helper_script);
     let result = run_hidden_powershell_uac(action, &ps_cmd);
@@ -164,7 +157,7 @@ fn elevated_replace_hosts_file(
     _hosts_path: &Path,
     _content: &str,
 ) -> Result<(), String> {
-    let _ = unique_temp_path;
+    let _ = create_exclusive_temp_file;
     Err(format!(
         "Elevated `{action}` requires administrator/root privileges on this platform"
     ))
@@ -197,7 +190,7 @@ fn elevated_run_icacls(action: &str, _icacls_args: &[&str]) -> Result<(), String
 }
 
 #[cfg(target_os = "windows")]
-fn current_user_sid_windows() -> Option<String> {
+pub(crate) fn current_user_sid_windows() -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -362,13 +355,48 @@ pub(crate) fn build_elevated_icacls_command(icacls_args: &[&str]) -> String {
     )
 }
 
-fn unique_temp_path(action: &str, ext: &str) -> PathBuf {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+fn create_exclusive_temp_file(action: &str, ext: &str, content: &[u8]) -> Result<PathBuf, String> {
+    let rng = SystemRandom::new();
     let pid = std::process::id();
-    std::env::temp_dir().join(format!("baozi-uac-{action}-{pid}-{ts}.{ext}"))
+    let base_dir = std::env::temp_dir();
+
+    for _ in 0..8 {
+        let mut rand_bytes = [0u8; 16];
+        rng.fill(&mut rand_bytes)
+            .map_err(|_| "Failed to generate random temp file suffix".to_string())?;
+        let token: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let path = base_dir.join(format!("baozi-uac-{action}-{pid}-{token}.{ext}"));
+
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        match opts.open(&path) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(content).and_then(|()| file.flush()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!(
+                        "Failed to write temp file {}: {err}",
+                        path.display()
+                    ));
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed to create exclusive temp file {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    Err("Exhausted attempts creating unique temp file".to_string())
 }
 
 #[cfg(test)]
@@ -385,13 +413,18 @@ mod tests {
         assert_eq!(sid.as_deref(), Some("S-1-5-21-12345-67890-1001"));
         assert_eq!(parse_whoami_user_sid("invalid"), None);
 
-        let ps_body = build_hosts_copy_script(staged, hosts, sid.as_deref());
+        let ps_body = build_hosts_copy_script(staged, hosts, None);
         assert!(ps_body.contains("John O''Brien"), "must escape apostrophes: {ps_body}");
         assert!(ps_body.contains("[System.IO.File]::Copy("));
         assert!(
-            ps_body.contains("/grant '*S-1-5-21-12345-67890-1001:(M)'"),
-            "must grant modify permission to calling user SID: {ps_body}"
+            !ps_body.contains("/grant"),
+            "must not grant permanent hosts Modify ACL by default: {ps_body}"
         );
+
+        let tmp = create_exclusive_temp_file("unit", "tmp", b"hello").expect("exclusive temp");
+        assert!(tmp.exists());
+        assert_eq!(fs::read(&tmp).unwrap(), b"hello");
+        let _ = fs::remove_file(&tmp);
 
         let launch_cmd = build_elevated_powershell_script_command(script);
         assert!(
@@ -418,6 +451,7 @@ mod tests {
 
     #[test]
     fn elevated_helper_reads_and_cleans_payload_path_containing_spaces() {
+        use std::time::{SystemTime, UNIX_EPOCH};
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

@@ -8,9 +8,9 @@ use nsh_core::prelude::*;
 use crate::farming::BadgeGame;
 use crate::store::{self, FarmingSubTab, Route};
 use crate::ui::{
-    ButtonKind, ValueTone, action_busy, action_sm, action_with_icon, card, color, divider,
-    empty_state, icons, mono_font, more_menu_trigger, page_banner, section_header, status_badge,
-    styled_menu, styled_menu_item, underline_tab, underline_tab_bar,
+    ButtonKind, ValueTone, action_busy, action_sm, action_with_icon, card, color, empty_state,
+    icons, mono_font, more_menu_trigger, page_banner, section_header, status_badge, styled_menu,
+    styled_menu_item, underline_tab, underline_tab_bar,
 };
 
 pub fn farming_view() -> impl IntoElement {
@@ -185,127 +185,92 @@ fn tab_strip() -> impl IntoElement {
 }
 
 fn queue_panel() -> impl IntoElement {
-    scroll().flex_1().min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .gap_3()
-            .pb_4()
-            .child(when(
-                move || store::farming_snapshot().last_error.is_some(),
-                || {
-                    view()
-                        .w_full()
-                        .px_3p5()
-                        .py_2p5()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(move || theme().destructive.opacity(0.4))
-                        .bg(move || theme().destructive.opacity(0.08))
-                        .child(
-                            text(move || {
-                                store::farming_snapshot()
-                                    .last_error
-                                    .unwrap_or_default()
-                            })
-                            .text_xs()
-                            .text_color(move || theme().destructive),
-                        )
-                },
-            ))
-            .child(when(
-                move || store::farming_snapshot().games.is_empty(),
-                || {
-                    empty_state(
-                        "暂无待挂卡游戏",
-                        "请先启动本地 Steam 客户端；开启「网络加速」后浏览 Steam 会自动同步待掉卡队列，也可直接点击右上角「添加游戏」输入 AppID。",
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .gap_3()
+        .child(when(
+            move || store::farming_snapshot().last_error.is_some(),
+            || {
+                view()
+                    .w_full()
+                    .px_3p5()
+                    .py_2p5()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(move || theme().destructive.opacity(0.4))
+                    .bg(move || theme().destructive.opacity(0.08))
+                    .child(
+                        text(move || {
+                            store::farming_snapshot()
+                                .last_error
+                                .unwrap_or_default()
+                        })
+                        .text_xs()
+                        .text_color(move || theme().destructive),
                     )
-                },
-            ))
-            // Pinned section: currently idling games always stay at the top
-            .child(when(
-                move || !active_farming_games().is_empty(),
-                || {
-                    view()
-                        .w_full()
-                        .gap_1p5()
-                        .child(section_header(move || {
-                            format!("正在挂卡 ({})", active_farming_games().len())
-                        }))
-                        .child(
-                            card()
-                                .w_full()
-                                .overflow_hidden()
-                                .border_color(move || ValueTone::Ok.color().opacity(0.4))
-                                .child(each(
-                                    active_farming_games,
-                                    |g| g.app_id,
-                                    move |game_sig, idx_sig| {
-                                        view()
-                                            .w_full()
-                                            .child(when(move || idx_sig.get() > 0, divider))
-                                            .child(game_row(game_sig, true))
-                                    },
-                                )),
-                        )
-                },
-            ))
-            // Remaining queued / skipped games
-            .child(when(
-                move || !queued_farming_games().is_empty(),
-                || {
-                    view()
-                        .w_full()
-                        .gap_1p5()
-                        .child(when(
-                            move || !active_farming_games().is_empty(),
-                            || {
-                                section_header(move || {
-                                    format!("等待挂卡 ({})", queued_farming_games().len())
-                                })
-                            },
-                        ))
-                        .child(card().w_full().overflow_hidden().child(each(
-                            queued_farming_games,
-                            |g| g.app_id,
-                            move |game_sig, idx_sig| {
-                                view()
-                                    .w_full()
-                                    .child(when(move || idx_sig.get() > 0, divider))
-                                    .child(game_row(game_sig, false))
-                            },
-                        )))
-                },
-            )),
-    )
+            },
+        ))
+        .child(when(
+            move || store::farming_snapshot().games.is_empty(),
+            || {
+                empty_state(
+                    "暂无待挂卡游戏",
+                    "请先启动本地 Steam 客户端；开启「网络加速」后浏览 Steam 会自动同步待掉卡队列，也可直接点击右上角「添加游戏」输入 AppID。",
+                )
+            },
+        ))
+        .child(when(
+            move || !store::farming_snapshot().games.is_empty(),
+            virtualized_queue_list,
+        ))
 }
 
-fn active_farming_games() -> Vec<BadgeGame> {
-    let snap = store::farming_snapshot();
-    if snap.active_app_ids.is_empty() {
-        return Vec::new();
+#[derive(Clone, PartialEq)]
+enum QueueItem {
+    ActiveHeader(usize),
+    ActiveGame(BadgeGame),
+    QueuedHeader { count: usize, has_active: bool },
+    QueuedGame(BadgeGame),
+}
+
+impl QueueItem {
+    fn key(&self) -> u64 {
+        match self {
+            Self::ActiveHeader(_) => u64::MAX - 1,
+            Self::ActiveGame(g) => (g.app_id as u64) | (1u64 << 32),
+            Self::QueuedHeader { .. } => u64::MAX - 2,
+            Self::QueuedGame(g) => g.app_id as u64,
+        }
     }
-    let mut active: Vec<BadgeGame> = snap
-        .games
-        .into_iter()
-        .filter(|g| snap.active_app_ids.contains(&g.app_id))
-        .collect();
+
+    fn as_game(&self) -> Option<&BadgeGame> {
+        match self {
+            Self::ActiveGame(g) | Self::QueuedGame(g) => Some(g),
+            _ => None,
+        }
+    }
+}
+
+fn build_queue_items() -> Vec<QueueItem> {
+    let snap = store::farming_snapshot();
+    let blacklist = store::farming_settings().blacklist_app_ids;
+
+    let mut active = Vec::new();
+    let mut queued = Vec::new();
+    for game in snap.games {
+        if snap.active_app_ids.contains(&game.app_id) {
+            active.push(game);
+        } else {
+            queued.push(game);
+        }
+    }
+
     active.sort_by(|a, b| {
         b.cards_remaining
             .cmp(&a.cards_remaining)
             .then_with(|| a.app_id.cmp(&b.app_id))
     });
-    active
-}
-
-fn queued_farming_games() -> Vec<BadgeGame> {
-    let snap = store::farming_snapshot();
-    let blacklist = store::farming_settings().blacklist_app_ids;
-    let mut queued: Vec<BadgeGame> = snap
-        .games
-        .into_iter()
-        .filter(|g| !snap.active_app_ids.contains(&g.app_id))
-        .collect();
-    // Eligible games first, skipped/blacklisted games at the bottom
     queued.sort_by(|a, b| {
         let a_skip = blacklist.contains(&a.app_id);
         let b_skip = blacklist.contains(&b.app_id);
@@ -314,39 +279,135 @@ fn queued_farming_games() -> Vec<BadgeGame> {
             .then_with(|| b.cards_remaining.cmp(&a.cards_remaining))
             .then_with(|| a.app_id.cmp(&b.app_id))
     });
-    queued
+
+    let has_active = !active.is_empty();
+    let mut items = Vec::with_capacity(active.len() + queued.len() + 2);
+    if has_active {
+        items.push(QueueItem::ActiveHeader(active.len()));
+        for game in active {
+            items.push(QueueItem::ActiveGame(game));
+        }
+    }
+    if !queued.is_empty() {
+        items.push(QueueItem::QueuedHeader {
+            count: queued.len(),
+            has_active,
+        });
+        for game in queued {
+            items.push(QueueItem::QueuedGame(game));
+        }
+    }
+    items
 }
 
-fn game_row(game_sig: ReadSignal<BadgeGame>, is_active: bool) -> impl IntoElement {
-    let app_id = game_sig.with_untracked(|g| g.app_id);
+fn virtualized_queue_list() -> impl IntoElement {
+    let items = computed(build_queue_items);
 
-    view()
+    virtual_list(
+        move || items.with(Vec::len),
+        move |at| {
+            let entry = computed(move || items.with(|v| v.get(at.index()).cloned()));
+            let is_active_header = move || matches!(entry.get(), Some(QueueItem::ActiveHeader(_)));
+            let is_queued_header =
+                move || matches!(entry.get(), Some(QueueItem::QueuedHeader { has_active: true, .. }));
+            let is_game_row = move || {
+                matches!(
+                    entry.get(),
+                    Some(QueueItem::ActiveGame(_) | QueueItem::QueuedGame(_))
+                )
+            };
+
+            view()
+                .w_full()
+                .child(when(is_active_header, move || {
+                    view().w_full().pb_1p5().child(section_header(move || {
+                        let count = entry.with(|opt| match opt {
+                            Some(QueueItem::ActiveHeader(n)) => *n,
+                            _ => 0,
+                        });
+                        format!("正在挂卡 ({count})")
+                    }))
+                }))
+                .child(when(is_queued_header, move || {
+                    view().w_full().pt_3().pb_1p5().child(section_header(move || {
+                        let count = entry.with(|opt| match opt {
+                            Some(QueueItem::QueuedHeader { count, .. }) => *count,
+                            _ => 0,
+                        });
+                        format!("等待挂卡 ({count})")
+                    }))
+                }))
+                .child(when(is_game_row, move || {
+                    view()
+                        .w_full()
+                        .pb_1p5()
+                        .child(game_row_card(entry))
+                }))
+        },
+    )
+    .keys(move || items.with(|v| v.iter().map(QueueItem::key).collect::<Vec<u64>>()))
+    .estimated_item_size(px(62.0))
+    .flex_1()
+    .w_full()
+    .min_h(px(0.0))
+}
+
+fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
+    let is_active = move || entry.with(|opt| matches!(opt, Some(QueueItem::ActiveGame(_))));
+    let is_blacklisted = move || {
+        let app_id = entry.with(|opt| opt.as_ref().and_then(QueueItem::as_game).map(|g| g.app_id));
+        app_id.is_some_and(|id| store::farming_settings().blacklist_app_ids.contains(&id))
+    };
+    let is_manual = move || {
+        entry.with(|opt| {
+            opt.as_ref()
+                .and_then(QueueItem::as_game)
+                .is_some_and(|g| g.manual)
+        })
+    };
+    let is_under_two_hours = move || {
+        entry.with(|opt| {
+            opt.as_ref()
+                .and_then(QueueItem::as_game)
+                .is_some_and(|g| !g.manual && g.hours_played < 2.0)
+        })
+    };
+    let dropped_count = move || {
+        let app_id = entry.with(|opt| opt.as_ref().and_then(QueueItem::as_game).map(|g| g.app_id));
+        app_id
+            .and_then(|id| store::farming_snapshot().dropped_by_app.get(&id).copied())
+            .unwrap_or(0)
+    };
+
+    card()
         .w_full()
         .relative()
+        .overflow_hidden()
         .px_4()
         .py_3()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_3()
-        .style_when(
-            move || is_active,
-            |s| s.bg(move || ValueTone::Ok.color().opacity(0.05)),
-        )
+        .border_color(move || {
+            if is_active() {
+                ValueTone::Ok.color().opacity(0.4)
+            } else {
+                theme().border
+            }
+        })
+        .style_when(is_active, |s| s.bg(move || ValueTone::Ok.color().opacity(0.05)))
         .hover(|s| s.bg(move || theme().muted))
-        .child(when(
-            move || is_active,
-            || {
-                view()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(6.0))
-                    .bottom(px(6.0))
-                    .w(px(3.0))
-                    .rounded_full()
-                    .bg(move || ValueTone::Ok.color())
-            },
-        ))
+        .child(when(is_active, || {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(6.0))
+                .bottom(px(6.0))
+                .w(px(3.0))
+                .rounded_full()
+                .bg(move || ValueTone::Ok.color())
+        }))
         .child(
             view()
                 .flex_1()
@@ -358,82 +419,71 @@ fn game_row(game_sig: ReadSignal<BadgeGame>, is_active: bool) -> impl IntoElemen
                         .items_center()
                         .gap_2()
                         .child(
-                            text(move || game_sig.with(|g| g.name.clone()))
-                                .text_sm()
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
+                            text(move || {
+                                entry.with(|opt| {
+                                    opt.as_ref()
+                                        .and_then(QueueItem::as_game)
+                                        .map(|g| g.name.clone())
+                                        .unwrap_or_default()
                                 })
-                                .number_of_lines(1)
-                                .text_color(move || {
-                                    let skipped = store::farming_settings()
-                                        .blacklist_app_ids
-                                        .contains(&app_id);
-                                    if skipped {
-                                        theme().muted_foreground
-                                    } else {
-                                        theme().foreground
-                                    }
-                                }),
+                            })
+                            .text_sm()
+                            .style_with(move |s| {
+                                if is_active() {
+                                    s.font_weight(FontWeight::SEMIBOLD)
+                                } else {
+                                    s.font_weight(FontWeight::MEDIUM)
+                                }
+                            })
+                            .number_of_lines(1)
+                            .text_color(move || {
+                                if is_blacklisted() {
+                                    theme().muted_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
                         )
+                        .child(when(is_active, move || {
+                            status_badge(
+                                move || {
+                                    if is_under_two_hours() {
+                                        "挂机刷时长"
+                                    } else {
+                                        "挂机中"
+                                    }
+                                },
+                                ValueTone::Ok,
+                            )
+                        }))
                         .child(when(
-                            move || is_active,
-                            move || {
-                                status_badge(
-                                    move || {
-                                        game_sig.with(|g| {
-                                            if !g.manual && g.hours_played < 2.0 {
-                                                "挂机刷时长"
-                                            } else {
-                                                "挂机中"
-                                            }
-                                        })
-                                    },
-                                    ValueTone::Ok,
-                                )
-                            },
-                        ))
-                        .child(when(
-                            move || {
-                                !is_active
-                                    && store::farming_settings()
-                                        .blacklist_app_ids
-                                        .contains(&app_id)
-                            },
+                            move || !is_active() && is_blacklisted(),
                             || status_badge("已跳过", ValueTone::Neutral),
                         ))
                         .child(when(
-                            move || {
-                                !is_active
-                                    && !store::farming_settings()
-                                        .blacklist_app_ids
-                                        .contains(&app_id)
-                                    && game_sig.with(|g| !g.manual && g.hours_played < 2.0)
-                            },
+                            move || !is_active() && !is_blacklisted() && is_under_two_hours(),
                             || status_badge("未满 2h", ValueTone::Warn),
                         ))
                         .child(when(
                             move || {
-                                !is_active
-                                    && !store::farming_settings()
-                                        .blacklist_app_ids
-                                        .contains(&app_id)
-                                    && game_sig.with(|g| !g.manual && g.hours_played >= 2.0)
+                                !is_active()
+                                    && !is_blacklisted()
+                                    && !is_manual()
+                                    && !is_under_two_hours()
                             },
                             || status_badge("排队中", ValueTone::Neutral),
                         )),
                 )
                 .child(
                     text(move || {
-                        game_sig.with(|g| {
+                        entry.with(|opt| {
+                            let Some(g) = opt.as_ref().and_then(QueueItem::as_game) else {
+                                return String::new();
+                            };
                             if g.manual {
                                 format!("AppID {} · 手动挂机", g.app_id)
                             } else {
-                                format!(
-                                    "AppID {} · 已玩 {:.1} 小时",
-                                    g.app_id, g.hours_played
-                                )
+                                format!("AppID {} · 已玩 {:.1} 小时", g.app_id, g.hours_played)
                             }
                         })
                     })
@@ -449,61 +499,59 @@ fn game_row(game_sig: ReadSignal<BadgeGame>, is_active: bool) -> impl IntoElemen
                 .items_center()
                 .gap_2()
                 .child(when(
-                    move || {
-                        store::farming_snapshot()
-                            .dropped_by_app
-                            .get(&app_id)
-                            .copied()
-                            .unwrap_or(0)
-                            > 0
-                    },
+                    move || dropped_count() > 0,
                     move || {
                         status_badge(
-                            move || {
-                                let dropped = store::farming_snapshot()
-                                    .dropped_by_app
-                                    .get(&app_id)
-                                    .copied()
-                                    .unwrap_or(0);
-                                format!("已掉 {dropped} 张")
-                            },
+                            move || format!("已掉 {} 张", dropped_count()),
                             ValueTone::Ok,
                         )
                     },
                 ))
                 .child(when(
-                    move || game_sig.with(|g| !g.manual),
+                    move || !is_manual(),
                     move || {
                         status_badge(
-                            move || format!("剩余 {} 张", game_sig.with(|g| g.cards_remaining)),
+                            move || {
+                                let rem = entry.with(|opt| {
+                                    opt.as_ref()
+                                        .and_then(QueueItem::as_game)
+                                        .map(|g| g.cards_remaining)
+                                        .unwrap_or(0)
+                                });
+                                format!("剩余 {rem} 张")
+                            },
                             ValueTone::Info,
                         )
                     },
                 ))
-                .child(when(
-                    move || game_sig.with(|g| g.manual),
-                    move || {
-                        action_sm(ButtonKind::Ghost, "移除", move || {
+                .child(when(is_manual, move || {
+                    action_sm(ButtonKind::Ghost, "移除", move || {
+                        if let Some(app_id) = entry.with_untracked(|opt| {
+                            opt.as_ref().and_then(QueueItem::as_game).map(|g| g.app_id)
+                        }) {
                             store::remove_manual_farming_app(app_id);
-                        })
-                    },
-                ))
+                        }
+                    })
+                }))
                 .child(when(
-                    move || game_sig.with(|g| !g.manual),
+                    move || !is_manual(),
                     move || {
                         action_sm(
                             ButtonKind::Ghost,
                             move || {
-                                if store::farming_settings()
-                                    .blacklist_app_ids
-                                    .contains(&app_id)
-                                {
+                                if is_blacklisted() {
                                     "恢复"
                                 } else {
                                     "跳过"
                                 }
                             },
-                            move || store::toggle_farming_blacklist(app_id),
+                            move || {
+                                if let Some(app_id) = entry.with_untracked(|opt| {
+                                    opt.as_ref().and_then(QueueItem::as_game).map(|g| g.app_id)
+                                }) {
+                                    store::toggle_farming_blacklist(app_id);
+                                }
+                            },
                         )
                     },
                 )),

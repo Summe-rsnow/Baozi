@@ -1,0 +1,126 @@
+use crate::accelerator::AcceleratorConfig;
+use crate::scripts::built_in_steam_scripts;
+
+use super::prefs::{merge_scripts_with_builtins, migrate_builtin_accel_rules, unprotect_secret};
+
+#[test]
+fn merge_scripts_keeps_builtin_readonly_and_preserves_toggles_and_custom_scripts() {
+    let mut edited = built_in_steam_scripts();
+    edited[0].enabled = false;
+    edited[0].source.push_str("\n// user-edited-line");
+
+    // Retired legacy built-in script must be cleaned up automatically
+    let retired_builtin = crate::scripts::parse_userscript(
+        "// ==UserScript==\n// @name Legacy Builtin\n// @match *://store.steampowered.com/*\n// ==/UserScript==\nconsole.log(0);",
+        Some("builtin-steamdb-links".to_owned()),
+        true,
+    )
+    .expect("parse retired builtin");
+    edited.push(retired_builtin);
+
+    let custom = crate::scripts::parse_userscript(
+        "// ==UserScript==\n// @name Custom Test\n// @match *://steamcommunity.com/*\n// ==/UserScript==\nconsole.log(1);",
+        Some("custom-test-1".to_owned()),
+        false,
+    )
+    .expect("parse custom");
+    edited.push(custom);
+
+    let merged = merge_scripts_with_builtins(edited);
+    assert_eq!(merged.len(), 4);
+    assert!(!merged[0].enabled);
+    assert!(merged[0].built_in);
+    assert!(
+        !merged[0].source.contains("// user-edited-line"),
+        "built-in script source must stay read-only and synced to canonical preset"
+    );
+    assert!(!merged.iter().any(|s| s.id == "builtin-steamdb-links"));
+    assert!(merged.iter().any(|s| s.id == "custom-test-1" && !s.built_in));
+}
+
+#[test]
+fn merge_scripts_auto_upgrades_outdated_builtin_versions_preserving_toggle() {
+    let mut outdated = built_in_steam_scripts();
+    let queue = outdated
+        .iter_mut()
+        .find(|s| s.id == "builtin-auto-discovery-queue")
+        .expect("queue preset");
+    queue.version = "0.2".to_string();
+    queue.enabled = false;
+    queue.source = "// legacy-v0.2-code".to_string();
+
+    let merged = merge_scripts_with_builtins(outdated);
+    let upgraded = merged
+        .iter()
+        .find(|s| s.id == "builtin-auto-discovery-queue")
+        .expect("upgraded queue preset");
+    assert_eq!(upgraded.version, "1.0.0");
+    assert!(
+        !upgraded.enabled,
+        "user disabled toggle must be preserved across upgrades"
+    );
+    assert!(!upgraded.source.contains("legacy-v0.2-code"));
+    assert!(upgraded.source.contains("Promise.all"));
+}
+
+#[test]
+fn migrate_builtin_accel_rules_enables_tls_verification_and_preserves_toggles() {
+    let mut cfg = AcceleratorConfig::default_steam_preset();
+    cfg.rules[0].enabled = false;
+    cfg.rules[0].forward_domain = None;
+    cfg.rules[0].sni_override = Some(String::new());
+    cfg.rules[0].ignore_ssl_cert_verification = true;
+    cfg.rules[1].forward_domain = None;
+    cfg.rules[1].sni_override = None;
+    cfg.rules[1].ignore_ssl_cert_verification = true;
+
+    migrate_builtin_accel_rules(&mut cfg);
+
+    assert!(!cfg.rules[0].enabled);
+    assert!(!cfg.rules[0].ignore_ssl_cert_verification);
+    assert!(!cfg.rules[1].ignore_ssl_cert_verification);
+    assert_eq!(
+        cfg.rules[0].forward_domain.as_deref(),
+        Some(crate::accelerator::config::DEFAULT_STEAM_FRONT_DOMAIN)
+    );
+    assert_eq!(
+        cfg.rules[1].forward_domain.as_deref(),
+        Some(crate::accelerator::config::DEFAULT_STEAM_FRONT_DOMAIN)
+    );
+}
+
+#[test]
+fn unprotect_secret_flags_legacy_plaintext_and_rejects_corrupt_dpapi() {
+    let (plain, migrated) = unprotect_secret("legacy-cookie-val");
+    assert_eq!(plain, "legacy-cookie-val");
+    assert!(migrated);
+
+    let (corrupt, migrated_corrupt) = unprotect_secret("dpapi:v1:!!!not-base64!!!");
+    assert!(corrupt.is_empty());
+    assert!(!migrated_corrupt);
+
+    let (empty, migrated_empty) = unprotect_secret("");
+    assert!(empty.is_empty());
+    assert!(!migrated_empty);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn dpapi_protects_and_unprotects_steam_session_cookies() {
+    use super::prefs::{protect_steam_session, unprotect_steam_session};
+    use crate::farming::SteamWebSession;
+
+    let session = SteamWebSession {
+        steam_login_secure: "76561198000000020%7C%7Csecret-jwt-token".to_string(),
+        session_id: "sid-xyz-123".to_string(),
+    };
+    let protected = protect_steam_session(&session);
+    assert!(protected.steam_login_secure.starts_with("dpapi:v1:"));
+    assert!(protected.session_id.starts_with("dpapi:v1:"));
+    assert!(!protected.steam_login_secure.contains("secret-jwt-token"));
+    assert!(!protected.session_id.contains("sid-xyz-123"));
+
+    let (restored, migrated) = unprotect_steam_session(&protected);
+    assert!(!migrated);
+    assert_eq!(restored, session);
+}

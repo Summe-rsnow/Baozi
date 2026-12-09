@@ -257,8 +257,8 @@ fn steam_master_row(expanded: Signal<bool>) -> impl IntoElement {
                     .tabular_nums()
                     .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    base_button()
+                .child({
+                    let mut btn = base_button()
                         .on_press(move || expanded.update(|v| *v = !*v))
                         .accessibility_label("展开或收起 Steam 服务")
                         .w(px(28.0))
@@ -267,11 +267,13 @@ fn steam_master_row(expanded: Signal<bool>) -> impl IntoElement {
                         .justify_center()
                         .rounded(radius)
                         .hover(|s| s.bg(move || theme().accent))
-                        .active(|s| s.scale(0.94))
                         .transition_transform()
-                        .duration(MOTION_FAST_MS)
-                        .focus_visible(focus_ring)
-                        .child(when(
+                        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
+                        .focus_visible(focus_ring);
+                    if !reduce_motion() {
+                        btn = btn.active(|s| s.scale(0.94));
+                    }
+                    btn.child(when(
                             move || expanded.get(),
                             || {
                                 icons::svg_icon(icons::CHEVRON_UP, 15.0, move || {
@@ -286,8 +288,8 @@ fn steam_master_row(expanded: Signal<bool>) -> impl IntoElement {
                                     theme().muted_foreground
                                 })
                             },
-                        )),
-                ),
+                        ))
+                }),
         )
 }
 

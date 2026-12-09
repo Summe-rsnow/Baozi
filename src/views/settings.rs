@@ -2,8 +2,9 @@
 //! - 统一开放式页面头 + 可读最大宽度（780pt）分组设置表单，界面干净克制
 
 use bento::shell::{
-    CloseBehavior, autostart_enabled, set_autostart_enabled, theme_mode_segmented,
+    autostart_enabled, set_autostart_enabled, theme_mode_segmented,
 };
+use bento::ui::settings::{close_behavior_selector, setting_row};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -15,7 +16,7 @@ use crate::ui::{
     segmented_text_group, segmented_text_item, status_badge, text_field, toggle_switch,
 };
 
-use super::{section_card, setting_row};
+use super::section_card;
 
 pub fn settings_view() -> impl IntoElement {
     let init_steam_path = store::steam_path_override();
@@ -76,22 +77,10 @@ pub fn settings_view() -> impl IntoElement {
                             .child(setting_row(
                                 "点击关闭按钮时",
                                 "默认最小化到托盘以保持加速与挂卡运行",
-                                segmented_text_group()
-                                    .child(segmented_text_item(
-                                        move || store::close_behavior() == CloseBehavior::Tray,
-                                        "最小化到托盘",
-                                        || store::set_close_behavior(CloseBehavior::Tray),
-                                    ))
-                                    .child(segmented_text_item(
-                                        move || store::close_behavior() == CloseBehavior::Exit,
-                                        "直接退出",
-                                        || store::set_close_behavior(CloseBehavior::Exit),
-                                    ))
-                                    .child(segmented_text_item(
-                                        move || store::close_behavior() == CloseBehavior::Ask,
-                                        "每次询问",
-                                        || store::set_close_behavior(CloseBehavior::Ask),
-                                    )),
+                                close_behavior_selector(
+                                    store::close_behavior,
+                                    store::set_close_behavior,
+                                ),
                             ))
                             .child(divider())
                             .child(setting_row(

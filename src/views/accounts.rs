@@ -373,9 +373,9 @@ fn account_portrait_card(
             drag_active.set(None);
             drop_target.set(None);
         })
-        .child(
+        .child({
             // Primary clickable area: avatar + identity + timestamp -> switch account
-            base_button()
+            let mut btn = base_button()
                 .on_press(move || store::switch_steam_account(acc_sig.get_untracked()))
                 .disabled(store::is_accounts_busy)
                 .accessibility_label(move || {
@@ -391,12 +391,14 @@ fn account_portrait_card(
                 .w_full()
                 .gap_2()
                 .rounded(px(6.0))
-                .active(|s| s.scale(0.98))
                 .transition_transform()
-                .duration(MOTION_FAST_MS)
+                .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
                 .focus_visible(focus_ring)
-                .disabled_style(|s| s.opacity(0.6))
-                .child(
+                .disabled_style(|s| s.opacity(0.6));
+            if !reduce_motion() {
+                btn = btn.active(|s| s.scale(0.98));
+            }
+            btn.child(
                     // Square Steam avatar (144x144) with local cache or clean fallback
                     view()
                         .w(px(144.0))
@@ -475,8 +477,8 @@ fn account_portrait_card(
                                 .text_color(move || theme().muted_foreground),
                             ),
                         ),
-                ),
-        )
+                )
+        })
         .child(
             // Calm footer row: Last-login tag + remembered checkmark + overflow `...` menu
             view()
