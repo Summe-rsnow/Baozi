@@ -15,9 +15,10 @@ use crate::accounts::is_steam_running as probe_steam_running;
 
 use super::prefs::persist_prefs;
 use super::state::{
-    FarmingLogsState, FarmingSnapshotState, FarmingSummaryDialogState, ProxyStatsState,
-    ensure_engine, ensure_farmer, farming_logs_sig, farming_settings_sig, farming_snapshot_sig,
-    farming_summary_dialog_sig, proxy_stats_sig, steam_env_sig, test_mode_sig, update_status_sig,
+    AccelRunningState, FarmingLogsState, FarmingSnapshotState, FarmingSummaryDialogState,
+    ProxyStatsState, accel_running_sig, ensure_engine, ensure_farmer, farming_logs_sig,
+    farming_settings_sig, farming_snapshot_sig, farming_summary_dialog_sig, proxy_stats_sig,
+    steam_env_sig, test_mode_sig, update_status_sig,
 };
 
 pub use accel::{
@@ -71,7 +72,12 @@ pub(super) fn poll_steam_running_state() {
 pub(super) fn poll_proxy_snapshot() {
     let engine = ensure_engine();
     let stats = engine.stats();
-    proxy_stats_sig().set(ProxyStatsState(stats));
+    if accel_running_sig().get_untracked().0 != stats.running {
+        accel_running_sig().set(AccelRunningState(stats.running));
+    }
+    if proxy_stats_sig().with_untracked(|cur| cur.0 != stats) {
+        proxy_stats_sig().set(ProxyStatsState(stats));
+    }
 
     // Passively adopt Steam Community login cookies observed on proxied requests.
     if let Some((secure, sid)) = engine.take_captured_steam_session() {
@@ -97,8 +103,14 @@ pub(super) fn poll_proxy_snapshot() {
 
 pub(super) fn poll_farming_snapshot() {
     let farmer = ensure_farmer();
-    farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
-    farming_logs_sig().set(FarmingLogsState(farmer.recent_logs()));
+    let snap = farmer.snapshot();
+    if farming_snapshot_sig().with_untracked(|cur| cur.0 != snap) {
+        farming_snapshot_sig().set(FarmingSnapshotState(snap));
+    }
+    let logs = farmer.recent_logs();
+    if farming_logs_sig().with_untracked(|cur| cur.0 != logs) {
+        farming_logs_sig().set(FarmingLogsState(logs));
+    }
     if let Some(summary) = farmer.take_completed_summary()
         && summary.cards_dropped > 0
     {

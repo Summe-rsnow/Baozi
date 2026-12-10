@@ -94,6 +94,9 @@ impl PartialEq for FarmerHandleState {
 pub(super) struct AccelConfigState(pub AcceleratorConfig);
 
 #[derive(Default, Clone, PartialEq)]
+pub(super) struct AccelRunningState(pub bool);
+
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct ProxyStatsState(pub ProxyStats);
 
 #[derive(Clone, PartialEq)]
@@ -203,6 +206,9 @@ pub(super) fn farmer_sig() -> Signal<FarmerHandleState> {
 }
 pub(super) fn accel_config_sig() -> Signal<AccelConfigState> {
     global::<AccelConfigState>()
+}
+pub(super) fn accel_running_sig() -> Signal<AccelRunningState> {
+    global::<AccelRunningState>()
 }
 pub(super) fn proxy_stats_sig() -> Signal<ProxyStatsState> {
     global::<ProxyStatsState>()

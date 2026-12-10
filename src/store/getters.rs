@@ -13,7 +13,8 @@ use super::prefs::persist_prefs;
 use super::state::{
     AccountOrderState, AccountsQueryState, ActiveRouteState, CloseBehaviorState,
     FarmingSubTab, FarmingSubTabState, LastLoggedInAccountState, Route, ScriptsQueryState,
-    SteamAccountsState, ThemeModeState, accel_busy_sig, accel_config_sig, account_avatars_sig,
+    SteamAccountsState, ThemeModeState, accel_busy_sig, accel_config_sig, accel_running_sig,
+    account_avatars_sig,
     account_order_sig, accounts_busy_sig, accounts_query_sig, cert_status_sig, close_behavior_sig,
     farming_busy_sig, farming_logs_sig, farming_settings_sig, farming_snapshot_sig,
     farming_stopping_sig, farming_sub_tab_sig, last_logged_in_account_sig, proxy_stats_sig,
@@ -83,7 +84,7 @@ pub fn proxy_stats() -> ProxyStats {
 }
 
 pub fn is_accel_running() -> bool {
-    proxy_stats_sig().with(|s| s.0.running)
+    accel_running_sig().get().0
 }
 
 pub fn is_accel_busy() -> bool {

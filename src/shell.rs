@@ -12,7 +12,8 @@ use bento::shell::{
     title_bar_brand_clickable, title_bar_right_with_theme, title_bar_shell,
 };
 use nsh_base::theme;
-use nsh_core::element::desktop::{MenuItem, current_window, quit, set_tray, tray};
+use nsh_core::desktop::MenuRole;
+use nsh_core::element::desktop::{MenuItem, current_window, set_tray, tray};
 use nsh_core::prelude::*;
 
 use crate::accelerator::ProxyMode;
@@ -94,7 +95,7 @@ pub fn screen() -> impl IntoElement {
                         restore_and_focus_window(&about_win);
                         store::set_about_open(true);
                     }),
-                    MenuItem::new("退出 Baozi").on_select(quit),
+                    MenuItem::role(MenuRole::Quit).label("退出 Baozi"),
                 ]),
         );
     });

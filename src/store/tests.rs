@@ -124,3 +124,76 @@ fn dpapi_protects_and_unprotects_steam_session_cookies() {
     assert!(!migrated);
     assert_eq!(restored, session);
 }
+
+#[test]
+fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_base::button as base_button;
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::actions::poll_proxy_snapshot;
+    use super::getters::is_accel_running;
+    use super::state::{AccelRunningState, ProxyStatsState, accel_running_sig, proxy_stats_sig};
+    use crate::accelerator::ProxyStats;
+
+    static TRAY_EFFECT_RUNS: AtomicUsize = AtomicUsize::new(0);
+    TRAY_EFFECT_RUNS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn PollProbeApp() -> impl IntoElement {
+        effect(move || {
+            let _running = is_accel_running();
+            TRAY_EFFECT_RUNS.fetch_add(1, Ordering::SeqCst);
+        });
+
+        view()
+            .child(
+                base_button()
+                    .accessibility_label("poll-once")
+                    .on_press(poll_proxy_snapshot)
+                    .child(text("poll-once")),
+            )
+            .child(
+                base_button()
+                    .accessibility_label("bump-counters")
+                    .on_press(|| {
+                        let mut stats = ProxyStats::default();
+                        stats.requests_total = 42;
+                        stats.running = false;
+                        proxy_stats_sig().set(ProxyStatsState(stats));
+                        poll_proxy_snapshot();
+                    })
+                    .child(text("bump-counters")),
+            )
+            .child(
+                base_button()
+                    .accessibility_label("flip-running")
+                    .on_press(|| {
+                        accel_running_sig().set(AccelRunningState(true));
+                    })
+                    .child(text("flip-running")),
+            )
+    }
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<PollProbeApp>()))
+        .map_err(|e| e.to_string())?;
+    app.wait_for("poll-once")?;
+    assert_eq!(TRAY_EFFECT_RUNS.load(Ordering::SeqCst), 1);
+
+    for _ in 0..5 {
+        app.press("poll-once")?;
+    }
+    app.press("bump-counters")?;
+    assert_eq!(
+        TRAY_EFFECT_RUNS.load(Ordering::SeqCst),
+        1,
+        "polling proxy metrics while running state is unchanged must not rebuild the tray menu"
+    );
+
+    app.press("flip-running")?;
+    assert_eq!(TRAY_EFFECT_RUNS.load(Ordering::SeqCst), 2);
+    Ok(())
+}
