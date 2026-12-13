@@ -15,10 +15,10 @@ pub use accounts::{account_editor_overlay, confirm_remove_account_overlay};
 pub use farming::{farming_manual_app_dialog_overlay, farming_summary_dialog_overlay};
 pub use script_editor::{confirm_delete_script_overlay, script_editor_overlay};
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store;
+use crate::ui::{text_color_role, TextRole};
 
 /// Shared Bento About & GitHub Releases update checker dialog.
 pub fn about_dialog_overlay() -> impl IntoElement {
@@ -36,5 +36,5 @@ pub(crate) fn field_label(label: &'static str) -> impl IntoElement {
     text(label)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(move || theme().muted_foreground)
+        .text_color(move || text_color_role(TextRole::Secondary))
 }

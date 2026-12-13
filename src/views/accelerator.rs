@@ -3,18 +3,33 @@
 //! - 仅在 Root CA 未信任时显示一行轻提示条（已信任后零冗余干扰）
 //! - 单一可折叠「Steam 服务」卡片，6 个默认加速项采用极简勾选列表，无冗余代理日志与复杂规则编辑
 
+use bento::motion::{
+    effective_duration_for, effective_scale, trigger_layout_animation, MotionToken,
+    PRESS_ICON_SCALE,
+};
 use nsh_base::{button as base_button, theme};
 use nsh_core::prelude::*;
 
 use crate::accelerator::{CertStatus, ProxyMode, SteamGroupId};
 use crate::store::{self, Route};
 use crate::ui::{
-    ButtonKind, MOTION_FAST_MS, ValueTone, action_busy_with_icon, action_sm, card, checkbox,
-    divider, focus_ring, icons, inline_notice_bar, menu_button_trigger, page_banner, radius,
-    status_badge, styled_menu, styled_menu_item, styled_menu_item_checked, styled_menu_separator,
+    action_busy_with_icon, action_sm, card, checkbox, control_color, divider, focus_ring, icons,
+    inline_notice_bar, menu_button_trigger, page_banner, radius_tier, status_badge, styled_menu,
+    styled_menu_item, styled_menu_item_checked, styled_menu_separator, surface_color,
+    text_color_role, ButtonKind, ControlDensity, ControlRole, RadiusTier, SurfaceRole, TextRole,
+    ValueTone,
 };
 
 pub fn accelerator_view() -> impl IntoElement {
+    let prev_cert_installed =
+        stored(untracked(|| matches!(store::cert_status(), CertStatus::Installed { .. })));
+    effect(move || {
+        let installed = matches!(store::cert_status(), CertStatus::Installed { .. });
+        if prev_cert_installed.replace(installed) != installed {
+            trigger_layout_animation(MotionToken::Layout);
+        }
+    });
+
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -258,26 +273,29 @@ fn steam_master_row(expanded: Signal<bool>) -> impl IntoElement {
                     .text_color(move || theme().muted_foreground),
                 )
                 .child({
-                    let mut btn = base_button()
-                        .on_press(move || expanded.update(|v| *v = !*v))
+                    let size = ControlDensity::Compact.control_height();
+                    base_button()
+                        .on_press(move || {
+                            trigger_layout_animation(MotionToken::Layout);
+                            expanded.update(|v| *v = !*v);
+                        })
                         .accessibility_label("展开或收起 Steam 服务")
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(size))
+                        .h(px(size))
                         .items_center()
                         .justify_center()
-                        .rounded(radius)
-                        .hover(|s| s.bg(move || theme().accent))
-                        .transition_transform()
-                        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
-                        .focus_visible(focus_ring);
-                    if !reduce_motion() {
-                        btn = btn.active(|s| s.scale(0.94));
-                    }
-                    btn.child(when(
+                        .rounded(move || radius_tier(RadiusTier::Md))
+                        .hover(|s| s.bg(move || control_color(ControlRole::Hover)))
+                        .active(|s| s.scale(move || effective_scale(PRESS_ICON_SCALE)))
+                        .transition()
+                        .ease_out()
+                        .duration(move || effective_duration_for(MotionToken::Hover))
+                        .focus_visible(focus_ring)
+                        .child(when(
                             move || expanded.get(),
                             || {
                                 icons::svg_icon(icons::CHEVRON_UP, 15.0, move || {
-                                    theme().muted_foreground
+                                    text_color_role(TextRole::Secondary)
                                 })
                             },
                         ))
@@ -285,7 +303,7 @@ fn steam_master_row(expanded: Signal<bool>) -> impl IntoElement {
                             move || !expanded.get(),
                             || {
                                 icons::svg_icon(icons::CHEVRON_DOWN, 15.0, move || {
-                                    theme().muted_foreground
+                                    text_color_role(TextRole::Secondary)
                                 })
                             },
                         ))
@@ -304,8 +322,10 @@ fn steam_group_row(group: SteamGroupId) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_3()
-        .rounded(px(6.0))
-        .hover(|s| s.bg(move || theme().muted))
+        .rounded(move || radius_tier(RadiusTier::Sm))
+        .hover(|s| s.bg(move || surface_color(SurfaceRole::Inset)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
         .child(checkbox(
             move || store::is_steam_group_enabled(group),
             || false,
@@ -318,9 +338,9 @@ fn steam_group_row(group: SteamGroupId) -> impl IntoElement {
                 .text_sm()
                 .text_color(move || {
                     if store::is_steam_group_enabled(group) {
-                        theme().foreground
+                        text_color_role(TextRole::Primary)
                     } else {
-                        theme().muted_foreground
+                        text_color_role(TextRole::Secondary)
                     }
                 }),
         )

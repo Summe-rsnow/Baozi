@@ -6,7 +6,9 @@ use nsh_core::prelude::*;
 use crate::farming::{FarmingFinishReason, FarmingSessionSummary};
 use crate::store;
 use crate::ui::{
-    ButtonKind, ValueTone, action, divider, icons, modal_dialog, status_badge, text_field,
+    action, border_color, control_color, divider, icons, modal_dialog, radius_tier, status_badge,
+    surface_color, text_color_role, text_field, BorderRole, ButtonKind, ControlRole, RadiusTier,
+    SurfaceRole, TextRole, ValueTone,
 };
 
 use super::field_label;
@@ -24,14 +26,15 @@ pub fn farming_manual_app_dialog_overlay() -> impl IntoElement {
                 .gap_3()
                 .child(
                     text("添加手动挂机游戏")
+                        .role(AccessibilityRole::Header)
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
+                        .text_color(move || text_color_role(TextRole::Primary)),
                 )
                 .child(
                     text("输入你已拥有的 Steam 游戏 AppID（支持多个 AppID 用逗号分隔），需在本地 Steam 运行后启动挂卡。")
                         .text_xs()
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(move || text_color_role(TextRole::Secondary)),
                 )
                 .child(
                     view()
@@ -51,7 +54,7 @@ pub fn farming_manual_app_dialog_overlay() -> impl IntoElement {
                     move || {
                         text(move || error_sig.get().unwrap_or_default())
                             .text_xs()
-                            .text_color(move || theme().destructive)
+                            .text_color(move || ValueTone::Bad.foreground_color())
                     },
                 ))
                 .child(
@@ -121,17 +124,18 @@ fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
                                     .flex_shrink_0()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(8.0))
-                                    .bg(move || theme().accent)
+                                    .rounded(move || radius_tier(RadiusTier::Md))
+                                    .bg(move || control_color(ControlRole::Selected))
                                     .child(icons::svg_icon(icons::CHECK, 17.0, move || {
                                         theme().primary
                                     })),
                             )
                             .child(
                                 text("挂卡结束总结")
+                                    .role(AccessibilityRole::Header)
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
+                                    .text_color(move || text_color_role(TextRole::Primary)),
                             ),
                     )
                     .child(status_badge(
@@ -142,7 +146,7 @@ fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
             .child(
                 text(summary.finish_reason.description_zh())
                     .text_xs()
-                    .text_color(move || theme().muted_foreground),
+                    .text_color(move || text_color_role(TextRole::Secondary)),
             )
             .child(
                 view()
@@ -177,17 +181,17 @@ fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
                                     text(format!("共 {dropped_games_count} 款游戏掉卡"))
                                         .text_xs()
                                         .tabular_nums()
-                                        .text_color(move || theme().muted_foreground),
+                                        .text_color(move || text_color_role(TextRole::Secondary)),
                                 ),
                         )
                         .child(
                             view()
                                 .w_full()
                                 .max_h(px(190.0))
-                                .rounded(px(8.0))
+                                .rounded(move || radius_tier(RadiusTier::Md))
                                 .border_1()
-                                .border_color(move || theme().border)
-                                .bg(move || theme().background)
+                                .border_color(move || border_color(BorderRole::Subtle))
+                                .bg(move || surface_color(SurfaceRole::Base))
                                 .overflow_hidden()
                                 .child(
                                     scroll().w_full().child(
@@ -214,7 +218,9 @@ fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
                                                                     .text_xs()
                                                                     .number_of_lines(1)
                                                                     .text_color(move || {
-                                                                        theme().foreground
+                                                                        text_color_role(
+                                                                            TextRole::Primary,
+                                                                        )
                                                                     }),
                                                             )
                                                             .child(status_badge(
@@ -254,14 +260,14 @@ fn summary_metric_tile(
         .px_3()
         .py_2p5()
         .gap_1()
-        .rounded(px(8.0))
+        .rounded(move || radius_tier(RadiusTier::Md))
         .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().muted)
+        .border_color(move || border_color(BorderRole::Subtle))
+        .bg(move || surface_color(SurfaceRole::Inset))
         .child(
             text(label)
                 .text_xs()
-                .text_color(move || theme().muted_foreground),
+                .text_color(move || text_color_role(TextRole::Secondary)),
         )
         .child(
             text(value)
@@ -272,7 +278,7 @@ fn summary_metric_tile(
                     if emphasize {
                         theme().primary
                     } else {
-                        theme().foreground
+                        text_color_role(TextRole::Primary)
                     }
                 }),
         )

@@ -52,6 +52,9 @@ pub(super) struct TestModeState(pub bool);
 pub(super) struct ActiveRouteState(pub Route);
 
 #[derive(Default, Clone, PartialEq)]
+pub(super) struct RouteHistoryState(pub Vec<Route>);
+
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct FarmingSubTabState(pub FarmingSubTab);
 
 #[derive(Default, Clone, PartialEq)]
@@ -185,6 +188,9 @@ pub(super) fn test_mode_sig() -> Signal<TestModeState> {
 }
 pub(super) fn route_sig() -> Signal<ActiveRouteState> {
     global::<ActiveRouteState>()
+}
+pub(super) fn route_history_sig() -> Signal<RouteHistoryState> {
+    global::<RouteHistoryState>()
 }
 pub(super) fn farming_sub_tab_sig() -> Signal<FarmingSubTabState> {
     global::<FarmingSubTabState>()

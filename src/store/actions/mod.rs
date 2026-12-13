@@ -13,10 +13,11 @@ use nsh_core::prelude::*;
 
 use crate::accounts::is_steam_running as probe_steam_running;
 
+use super::getters::{active_route_untracked, notices};
 use super::prefs::persist_prefs;
 use super::state::{
     AccelRunningState, FarmingLogsState, FarmingSnapshotState, FarmingSummaryDialogState,
-    ProxyStatsState, accel_running_sig, ensure_engine, ensure_farmer, farming_logs_sig,
+    ProxyStatsState, Route, accel_running_sig, ensure_engine, ensure_farmer, farming_logs_sig,
     farming_settings_sig, farming_snapshot_sig, farming_summary_dialog_sig, proxy_stats_sig,
     steam_env_sig, test_mode_sig, update_status_sig,
 };
@@ -131,4 +132,45 @@ pub fn stop_all_services_on_quit() {
 /// Triggers an asynchronous GitHub Releases check using Bento's shared updater controller.
 pub fn check_for_updates() {
     bento::updater::trigger_update_check(update_status_sig(), crate::APP_META, None);
+}
+
+/// Refreshes the active route's data (`app.refresh` desktop shortcut).
+pub fn refresh_current_view() {
+    let test_mode = test_mode_sig().get_untracked().0;
+    match active_route_untracked() {
+        Route::Accounts => {
+            if test_mode {
+                notices().notify_info("已刷新账号列表");
+            } else {
+                refresh_steam_accounts();
+                notices().notify_info("正在刷新本地 Steam 账号…");
+            }
+        }
+        Route::Accelerator => {
+            if test_mode {
+                notices().notify_info("已刷新网络加速状态");
+            } else {
+                refresh_cert_status();
+                poll_proxy_snapshot();
+                notices().notify_info("已刷新网络加速与证书状态");
+            }
+        }
+        Route::Scripts => {
+            notices().notify_info("已刷新脚本列表");
+        }
+        Route::Farming => {
+            if test_mode {
+                poll_farming_snapshot();
+                notices().notify_info("已刷新挂卡队列");
+            } else {
+                scan_farming_badges();
+            }
+        }
+        Route::Settings => {
+            if !test_mode {
+                refresh_cert_status();
+            }
+            notices().notify_info("已刷新设置状态");
+        }
+    }
 }

@@ -18,8 +18,8 @@ use super::state::{
     account_order_sig, accounts_busy_sig, accounts_query_sig, cert_status_sig, close_behavior_sig,
     farming_busy_sig, farming_logs_sig, farming_settings_sig, farming_snapshot_sig,
     farming_stopping_sig, farming_sub_tab_sig, last_logged_in_account_sig, proxy_stats_sig,
-    route_sig, scripts_query_sig, scripts_sig, steam_accounts_sig, steam_env_sig,
-    steam_path_override_sig, theme_mode_sig, update_status_sig,
+    route_history_sig, route_sig, scripts_query_sig, scripts_sig, steam_accounts_sig,
+    steam_env_sig, steam_path_override_sig, theme_mode_sig, update_status_sig,
 };
 
 pub fn notices() -> NoticeCenter {
@@ -30,8 +30,39 @@ pub fn active_route() -> Route {
     route_sig().get().0
 }
 
+pub fn active_route_untracked() -> Route {
+    route_sig().get_untracked().0
+}
+
 pub fn set_route(route: Route) {
-    route_sig().set(ActiveRouteState(route));
+    let current = route_sig().get_untracked().0;
+    if current != route {
+        route_history_sig().update(|h| {
+            h.0.push(current);
+            if h.0.len() > 32 {
+                h.0.remove(0);
+            }
+        });
+        route_sig().set(ActiveRouteState(route));
+    }
+}
+
+pub fn navigate_back() -> bool {
+    let mut popped = None;
+    route_history_sig().update(|h| {
+        popped = h.0.pop();
+    });
+    if let Some(prev) = popped {
+        route_sig().set(ActiveRouteState(prev));
+        return true;
+    }
+    if active_route_untracked() == Route::Farming
+        && farming_sub_tab_sig().get_untracked().0 == FarmingSubTab::Logs
+    {
+        set_farming_sub_tab(FarmingSubTab::Queue);
+        return true;
+    }
+    false
 }
 
 pub fn farming_sub_tab() -> FarmingSubTab {

@@ -4,22 +4,30 @@
 //! - Sleek 76px vertical icon-over-label navigation rail (`ui::nav_rail_item`) with Settings
 //!   pinned to the bottom, matching Watt Toolkit's clean, open workspace ergonomics
 //! - System tray with live reactive acceleration toggle, route shortcuts, autostart, close behavior
+//! - `bento::keymap` (`app.settings`, `app.refresh`, `navigation.back`, `window.fullscreen`)
+//!   with `When::Auto` IME safety, modal isolation, and Escape recording cancellation
 //! - `register_quit_cleanup` for deterministic Hosts/SystemProxy restoration and idler worker shutdown
 
+use bento::keymap::{actions as keymap_actions, bind_desktop_keymap};
+use bento::motion::{is_reduced_motion, NAVIGATION_MS, NAVIGATION_SHIFT_PT};
 use bento::shell::{
     autostart_tray_item, bind_close_handler, close_behavior_submenu, confirm_close_dialog,
     register_quit_cleanup, remember_window_placement, restore_and_focus_window,
     title_bar_brand_clickable, title_bar_right_with_theme, title_bar_shell,
+    toggle_window_fullscreen,
 };
 use nsh_base::theme;
 use nsh_core::desktop::MenuRole;
-use nsh_core::element::desktop::{MenuItem, current_window, set_tray, tray};
+use nsh_core::element::desktop::{current_window, set_tray, tray, MenuItem};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::accelerator::ProxyMode;
 use crate::dialogs;
 use crate::store::{self, Route};
-use crate::ui::{ValueTone, color, icons, nav_rail_item, status_badge};
+use crate::ui::{
+    color, icons, nav_rail_item, status_badge, surface_color, SurfaceRole, ValueTone,
+};
 use crate::views;
 
 /// Root desktop screen of Baozi.
@@ -35,14 +43,50 @@ pub fn screen() -> impl IntoElement {
     store::start_background_pollers();
     store::notices().install_auto_dismiss();
 
-    // Global Escape shortcut dismisses topmost dialog
-    on_key("escape", move |_| {
-        if close_confirm_open.get_untracked() {
-            close_confirm_open.set(false);
-        } else {
-            store::dismiss_top_dialog();
-        }
-    });
+    let any_dialog_open = move || close_confirm_open.get() || store::any_dialog_open();
+
+    // Desktop Keymap (`app.settings` Ctrl+,, `app.refresh` Ctrl+R, `navigation.back` Alt+Left,
+    // `window.fullscreen` Alt+Enter — zero F11). Honors `When::Auto`, recording & modal isolation.
+    let win_keymap = win.clone();
+    bind_desktop_keymap(
+        store::desktop_keymap(),
+        Vec::new,
+        any_dialog_open,
+        move |action_id| match action_id {
+            keymap_actions::APP_SETTINGS => {
+                store::set_route(Route::Settings);
+            }
+            keymap_actions::APP_REFRESH => {
+                store::refresh_current_view();
+            }
+            keymap_actions::NAVIGATION_BACK => {
+                let _ = store::navigate_back();
+            }
+            keymap_actions::WINDOW_FULLSCREEN => {
+                toggle_window_fullscreen(&win_keymap);
+            }
+            _ => {}
+        },
+    );
+
+    // Global Escape shortcut: cancel shortcut recording first; otherwise let semantic
+    // `dialog().on_cancel` handle modal dismissal (preserving input-first Escape handling).
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Auto,
+            ..Default::default()
+        },
+        move |_| {
+            if store::is_keymap_recording() {
+                store::set_keymap_recording(false);
+            } else if close_confirm_open.get_untracked() {
+                close_confirm_open.set(false);
+            } else {
+                store::dismiss_top_dialog();
+            }
+        },
+    );
 
     // Window close-button interception honoring CloseBehavior (Tray by default)
     bind_close_handler(win.clone(), store::close_behavior_untracked, move || {
@@ -101,12 +145,10 @@ pub fn screen() -> impl IntoElement {
     });
     cleanup(|| set_tray(None));
 
-    let any_dialog_open = move || close_confirm_open.get() || store::any_dialog_open();
-
     view()
         .flex_1()
         .relative()
-        .bg(move || theme().background)
+        .bg(move || surface_color(SurfaceRole::Base))
         .child(title_bar())
         .child(
             view()
@@ -213,10 +255,34 @@ fn nav_rail() -> impl IntoElement {
 }
 
 fn workspace() -> impl IntoElement {
+    let nav_opacity = animated_value(1.0);
+    let nav_y = animated_value(0.0);
+    let prev_route = stored(untracked(store::active_route));
+    effect(move || {
+        let next = store::active_route();
+        let prev = prev_route.replace(next);
+        if is_reduced_motion() {
+            nav_opacity.set(1.0);
+            nav_y.set(0.0);
+        } else if prev != next {
+            let forward = (next as usize) >= (prev as usize);
+            nav_opacity.set(0.0);
+            nav_y.set(if forward {
+                NAVIGATION_SHIFT_PT
+            } else {
+                -NAVIGATION_SHIFT_PT
+            });
+            nav_opacity.timing(1.0, NAVIGATION_MS, Easing::EaseOut);
+            nav_y.timing(0.0, NAVIGATION_MS, Easing::EaseOut);
+        }
+    });
+
     view()
         .flex_1()
         .min_w(px(0.0))
         .h_full()
+        .bind_opacity(&nav_opacity)
+        .bind_translate_y(&nav_y)
         .child(when(
             move || store::active_route() == Route::Accelerator,
             views::accelerator_view,

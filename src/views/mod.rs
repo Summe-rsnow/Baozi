@@ -18,10 +18,9 @@ pub use scripts::scripts_view;
 pub use settings::settings_view;
 
 use chrono::{Local, TimeZone};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::ui::card;
+use crate::ui::{card, text_color_role, TextRole};
 
 /// Convenience wrapper for a grouped section card with title and optional right action.
 pub fn section_card(
@@ -45,7 +44,7 @@ pub fn section_card(
                         .role(AccessibilityRole::Header)
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
+                        .text_color(move || text_color_role(TextRole::Primary)),
                 )
                 .child(right),
         )

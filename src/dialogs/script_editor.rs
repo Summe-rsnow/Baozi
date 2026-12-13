@@ -1,12 +1,12 @@
 //! Modal overlays for creating, importing, previewing, editing, and deleting userscripts.
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store::{self, ScriptEditorTarget};
 use crate::ui::{
-    ButtonKind, ValueTone, action, action_sm, confirm_dialog, modal_dialog, status_badge,
-    text_field, textarea,
+    action, action_sm, border_color, color, confirm_dialog, modal_dialog, mono_font, radius_tier,
+    status_badge, surface_color, text_color_role, text_field, textarea, BorderRole, ButtonKind,
+    RadiusTier, SurfaceRole, TextRole, ValueTone,
 };
 
 use super::field_label;
@@ -112,21 +112,22 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                             .gap_2()
                             .child(
                                 text("预览内置脚本")
+                                    .role(AccessibilityRole::Header)
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
+                                    .text_color(move || text_color_role(TextRole::Primary)),
                             )
                             .child(status_badge("只读预览", ValueTone::Info)),
                     )
                     .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
-                        let _ = set_clipboard(source_for_copy.clone());
+                        let _ = set_clipboard_text(source_for_copy.clone());
                         store::notices().notify_ok("已复制内置脚本源码");
                     })),
             )
             .child(
                 text("内置预设脚本仅支持只读预览与复制；如需自定义修改，可复制源码后新建自定义脚本。")
                     .text_xs()
-                    .text_color(move || theme().muted_foreground),
+                    .text_color(move || text_color_role(TextRole::Secondary)),
             )
             .child(
                 view()
@@ -134,10 +135,10 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                     .px_3p5()
                     .py_2p5()
                     .gap_1()
-                    .rounded(px(8.0))
+                    .rounded(move || radius_tier(RadiusTier::Md))
                     .border_1()
-                    .border_color(move || theme().border)
-                    .bg(move || theme().muted)
+                    .border_color(move || border_color(BorderRole::Subtle))
+                    .bg(move || surface_color(SurfaceRole::Inset))
                     .child(
                         view()
                             .flex_row()
@@ -148,12 +149,13 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                                 text(script.name)
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
+                                    .text_color(move || text_color_role(TextRole::Primary)),
                             )
                             .child(
                                 text(meta_line)
                                     .text_xs()
-                                    .text_color(move || theme().muted_foreground),
+                                    .tabular_nums()
+                                    .text_color(move || text_color_role(TextRole::Secondary)),
                             ),
                     )
                     .child(when(
@@ -161,14 +163,14 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                         move || {
                             text(description.clone())
                                 .text_xs()
-                                .text_color(move || theme().muted_foreground)
+                                .text_color(move || text_color_role(TextRole::Secondary))
                         },
                     ))
                     .child(
                         text(format!("匹配规则：{matches_line}"))
                             .text_xs()
-                            .font_family(crate::ui::mono_font)
-                            .text_color(move || theme().muted_foreground),
+                            .font_family(mono_font)
+                            .text_color(move || text_color_role(TextRole::Secondary)),
                     ),
             )
             .child(
@@ -179,20 +181,18 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                         view()
                             .w_full()
                             .h(px(280.0))
-                            .rounded(px(8.0))
+                            .rounded(move || radius_tier(RadiusTier::Md))
                             .border_1()
-                            .border_color(move || crate::ui::color("terminal-border"))
-                            .bg(move || crate::ui::color("terminal"))
+                            .border_color(move || color("terminal-border"))
+                            .bg(move || color("terminal"))
                             .overflow_hidden()
                             .child(
                                 scroll().flex_1().w_full().min_h(px(0.0)).child(
                                     view().w_full().p_3().child(
                                         text(script.source)
                                             .text_xs()
-                                            .font_family(crate::ui::mono_font)
-                                            .text_color(move || {
-                                                crate::ui::color("terminal-foreground")
-                                            }),
+                                            .font_family(mono_font)
+                                            .text_color(move || color("terminal-foreground")),
                                     ),
                                 ),
                             ),
@@ -236,19 +236,20 @@ fn script_editable_content(
                     .gap_2()
                     .child(
                         text(title)
+                            .role(AccessibilityRole::Header)
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
+                            .text_color(move || text_color_role(TextRole::Primary)),
                     )
                     .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
-                        let _ = set_clipboard(source_sig.get_untracked());
+                        let _ = set_clipboard_text(source_sig.get_untracked());
                         store::notices().notify_ok("已复制脚本源码");
                     })),
             )
             .child(
                 text(hint)
                     .text_xs()
-                    .text_color(move || theme().muted_foreground),
+                    .text_color(move || text_color_role(TextRole::Secondary)),
             )
             .child(
                 view()
@@ -274,7 +275,7 @@ fn script_editable_content(
                             move |v| source_sig.set(v.to_owned()),
                         )
                         .h(px(260.0))
-                        .font_family(crate::ui::mono_font),
+                        .font_family(mono_font),
                     ),
             )
             .child(when(
@@ -282,7 +283,7 @@ fn script_editable_content(
                 move || {
                     text(move || error_sig.get().unwrap_or_default())
                         .text_xs()
-                        .text_color(move || theme().destructive)
+                        .text_color(move || ValueTone::Bad.foreground_color())
                 },
             ))
             .child(

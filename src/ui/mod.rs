@@ -1,24 +1,28 @@
 //! Baozi UI layer: re-exports the shared Bento design system and adds Baozi-specific
 //! clean layout primitives (vertical navigation rail, page banner, underline tabs,
-//! overflow menu triggers, and conditional inline notice strips).
+//! overflow menu triggers, and conditional inline notice strips) backed by
+//! Bento 2.0 semantic roles and reactive Motion 2.0 presets.
 
 pub use bento::ui::color;
 pub use bento::ui::*;
 
 pub mod icons;
 
+use bento::motion::{
+    effective_duration_for, effective_scale, is_reduced_motion, MotionToken, PRESS_SCALE,
+};
 use nsh_base::{button as base_button, menu_item, theme, MenuItemElement};
 use nsh_core::prelude::*;
 
 /// Compact vertical navigation rail item (icon stacked above short label, with left
-/// primary indicator bar when active), matching Watt Toolkit's calm rail ergonomics.
+/// primary indicator bar when active), matching Bento 2.0 `E01` + `H`/`P`/`S` motion.
 pub fn nav_rail_item(
     selected: impl Fn() -> bool + Copy + 'static,
     icon_markup: &'static str,
     label: &'static str,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let mut btn = base_button()
+    base_button()
         .on_press(on_press)
         .selected(selected)
         .accessibility_label(label)
@@ -29,38 +33,41 @@ pub fn nav_rail_item(
         .items_center()
         .justify_center()
         .gap(px(4.0))
-        .rounded(radius)
-        .style_when(selected, |s| s.bg(move || theme().accent))
+        .rounded(move || radius_tier(RadiusTier::Md))
+        .style_when(selected, |s| s.bg(move || control_color(ControlRole::Selected)))
         .hover(move |s| {
+            // Rail sits on an Inset-tone sidebar, so hover uses Raised for clear contrast.
             s.bg(move || {
                 if selected() {
-                    theme().accent
+                    control_color(ControlRole::Selected)
                 } else {
-                    theme().muted
+                    surface_color(SurfaceRole::Raised)
                 }
             })
         })
-        .transition_transform()
-        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
-        .focus_visible(focus_ring);
-    if !reduce_motion() {
-        btn = btn.active(|s| s.scale(0.96));
-    }
-    btn
-        .child(when(selected, || {
+        .active(|s| s.scale(move || effective_scale(PRESS_SCALE)))
+        .transition()
+        .ease_out()
+        .duration(move || effective_duration_for(MotionToken::Hover))
+        .focus_visible(focus_ring)
+        .child(
             view()
                 .absolute()
                 .left(px(0.0))
                 .w(px(3.0))
-                .h(px(22.0))
+                .h(move || px(if selected() { 22.0 } else { 8.0 }))
                 .rounded_full()
                 .bg(move || theme().primary)
-        }))
-        .child(icons::svg_icon(icon_markup, 19.0, move || {
+                .opacity(move || if selected() { 1.0_f32 } else { 0.0_f32 })
+                .transition()
+                .ease_in_out()
+                .duration(move || effective_duration_for(MotionToken::Selection)),
+        )
+        .child(icons::svg_icon(icon_markup, 18.0, move || {
             if selected() {
                 theme().primary
             } else {
-                theme().muted_foreground
+                text_color_role(TextRole::Secondary)
             }
         }))
         .child(
@@ -72,14 +79,14 @@ pub fn nav_rail_item(
                         s.font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme().accent_foreground)
                     } else {
-                        s.text_color(move || theme().muted_foreground)
+                        s.text_color(move || text_color_role(TextRole::Secondary))
                     }
                 }),
         )
 }
 
 /// Clean, borderless page header with a soft 44×44 feature icon tile, bold title,
-/// single-line muted subtitle, and right-aligned action cluster.
+/// single-line muted subtitle, and right-aligned action cluster (`I02`).
 pub fn page_banner(
     icon_markup: &'static str,
     title: &'static str,
@@ -106,10 +113,10 @@ pub fn page_banner(
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .rounded(px(10.0))
+                        .rounded(move || radius_tier(RadiusTier::Lg))
                         .border_1()
-                        .border_color(move || theme().border)
-                        .bg(move || theme().accent)
+                        .border_color(move || border_color(BorderRole::Subtle))
+                        .bg(move || control_color(ControlRole::Selected))
                         .child(icons::svg_icon(icon_markup, 22.0, move || theme().primary)),
                 )
                 .child(
@@ -120,15 +127,15 @@ pub fn page_banner(
                         .child(
                             text(title)
                                 .role(AccessibilityRole::Header)
-                                .text_lg()
+                                .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(move || theme().foreground),
+                                .text_color(move || text_color_role(TextRole::Primary)),
                         )
                         .child(
                             text(subtitle)
                                 .text_xs()
                                 .number_of_lines(1)
-                                .text_color(move || theme().muted_foreground),
+                                .text_color(move || text_color_role(TextRole::Secondary)),
                         ),
                 ),
         )
@@ -151,7 +158,7 @@ pub fn underline_tab_bar(tabs: impl IntoElement, trailing: impl IntoElement) -> 
         .justify_between()
         .gap_3()
         .border_b_1()
-        .border_color(move || theme().border)
+        .border_color(move || border_color(BorderRole::Subtle))
         .child(view().flex_row().items_center().gap_1().child(tabs))
         .child(
             view()
@@ -164,43 +171,49 @@ pub fn underline_tab_bar(tabs: impl IntoElement, trailing: impl IntoElement) -> 
         )
 }
 
-/// Single tab button inside [`underline_tab_bar`] with a crisp 2px primary bottom underline.
+/// Single tab button inside [`underline_tab_bar`] with a crisp 2px primary bottom underline (`E01` + `S`).
 pub fn underline_tab(
     active: impl Fn() -> bool + Copy + 'static,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let mut btn = base_button()
+    base_button()
         .on_press(on_press)
         .selected(active)
-        .h(px(34.0))
+        .h(px(ControlDensity::Standard.control_height()))
         .px_3()
         .relative()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
-        .hover(|s| s.bg(move || theme().muted))
-        .transition_transform()
-        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
-        .focus_visible(focus_ring);
-    if !reduce_motion() {
-        btn = btn.active(|s| s.scale(0.98));
-    }
-    btn
+        .rounded(move || radius_tier(RadiusTier::Sm))
+        .hover(move |s| {
+            s.bg(move || {
+                if active() {
+                    control_color(ControlRole::Selected).opacity(0.45)
+                } else {
+                    surface_color(SurfaceRole::Inset)
+                }
+            })
+        })
+        .active(|s| s.scale(move || effective_scale(PRESS_SCALE)))
+        .transition()
+        .ease_out()
+        .duration(move || effective_duration_for(MotionToken::Hover))
+        .focus_visible(focus_ring)
         .child(
             text(label)
                 .text_sm()
                 .style_with(move |s| {
                     if active() {
                         s.font_weight(FontWeight::MEDIUM)
-                            .text_color(move || theme().foreground)
+                            .text_color(move || text_color_role(TextRole::Primary))
                     } else {
-                        s.text_color(move || theme().muted_foreground)
+                        s.text_color(move || text_color_role(TextRole::Secondary))
                     }
                 }),
         )
-        .child(when(active, || {
+        .child(
             view()
                 .absolute()
                 .left(px(8.0))
@@ -209,50 +222,62 @@ pub fn underline_tab(
                 .h(px(2.0))
                 .rounded_full()
                 .bg(move || theme().primary)
-        }))
+                .opacity(move || if active() { 1.0_f32 } else { 0.0_f32 })
+                .transition_opacity()
+                .ease_in_out()
+                .duration(move || effective_duration_for(MotionToken::Selection)),
+        )
 }
 
-/// Quiet 28×28 `...` overflow trigger view for `styled_menu().trigger(...)`.
+/// Quiet 28×28 `...` overflow trigger view for `styled_menu().trigger(...)` (`A02`/`D01`).
 pub fn more_menu_trigger(a11y_label: &'static str) -> View {
+    let size = ControlDensity::Compact.control_height();
     view()
         .label(a11y_label)
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(px(size))
+        .h(px(size))
         .items_center()
         .justify_center()
-        .rounded(radius)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.bg(move || theme().muted))
+        .rounded(move || radius_tier(RadiusTier::Md))
+        .hover(|s| s.bg(move || control_color(ControlRole::Hover)))
+        .active(|s| s.bg(move || control_color(ControlRole::Pressed)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
         .focus_visible(focus_ring)
         .child(icons::svg_icon(icons::MORE_HORIZONTAL, 15.0, move || {
-            theme().muted_foreground
+            text_color_role(TextRole::Secondary)
         }))
 }
 
-/// Quiet icon+label trigger view for toolbar dropdown menus (e.g. `加速设置`).
+/// Quiet icon+label trigger view for toolbar dropdown menus (e.g. `加速设置`) (`A02`/`D01`).
 pub fn menu_button_trigger(icon_markup: &'static str, label: &'static str) -> View {
     view()
         .label(label)
-        .h(px(32.0))
-        .px(px(10.0))
+        .h(px(ControlDensity::Standard.control_height()))
+        .px_3()
         .flex_row()
         .items_center()
         .gap_1p5()
-        .rounded(radius)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.bg(move || theme().muted))
+        .rounded(move || radius_tier(RadiusTier::Md))
+        .border_1()
+        .border_color(move || border_color(BorderRole::Subtle))
+        .bg(move || surface_color(SurfaceRole::Base))
+        .hover(|s| s.bg(move || surface_color(SurfaceRole::Inset)))
+        .active(|s| s.bg(move || control_color(ControlRole::Pressed)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
         .focus_visible(focus_ring)
         .child(icons::svg_icon(icon_markup, 14.0, move || {
-            theme().muted_foreground
+            text_color_role(TextRole::Secondary)
         }))
         .child(
             text(label)
                 .text_sm()
-                .text_color(move || theme().foreground),
+                .text_color(move || text_color_role(TextRole::Primary)),
         )
 }
 
-/// Destructive styled menu item for `styled_menu()`.
+/// Destructive styled menu item for `styled_menu()` (`D02`).
 pub fn destructive_menu_item(
     label: impl IntoReactive<SharedString>,
     on_select: impl Fn() + 'static,
@@ -264,18 +289,31 @@ pub fn destructive_menu_item(
         .flex_row()
         .items_center()
         .gap_2()
-        .rounded(px(6.0))
-        .hover(|s| s.bg(move || theme().accent))
-        .focus(|s| s.bg(move || theme().accent))
-        .active(|s| s.bg(move || theme().muted))
+        .rounded(move || radius_tier(RadiusTier::Sm))
+        .hover(|s| s.bg(move || theme().destructive.opacity(0.12)))
+        .focus(|s| s.bg(move || theme().destructive.opacity(0.12)))
+        .active(|s| s.bg(move || theme().destructive.opacity(0.18)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
+        .child(
+            view()
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(icons::svg_icon(icons::TRASH, 14.0, move || {
+                    ValueTone::Bad.foreground_color()
+                })),
+        )
         .child(
             text(label)
                 .text_xs()
-                .text_color(move || theme().destructive),
+                .text_color(move || ValueTone::Bad.foreground_color()),
         )
 }
 
-/// Primary or destructive 32pt CTA with a leading 14pt icon and reactive busy state.
+/// Primary or destructive 34pt CTA with a fixed leading 16pt icon slot and reactive busy spinner (`A01` `H`/`P`/`G->B`).
 pub fn action_busy_with_icon(
     kind: ButtonKind,
     icon_markup: &'static str,
@@ -283,33 +321,86 @@ pub fn action_busy_with_icon(
     busy: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    build_action_with_icon(kind, icon_markup, label, None, busy, busy, on_press)
+}
+
+/// Standard 34pt icon CTA exposing an [`ElementRef`] for keyboard focus restoration (`A01`/`I07`).
+pub fn action_with_icon_ref(
+    kind: ButtonKind,
+    icon_markup: &'static str,
+    label: impl IntoReactive<SharedString>,
+    el_ref: &ElementRef,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    build_action_with_icon(
+        kind,
+        icon_markup,
+        label,
+        Some(el_ref),
+        disabled,
+        || false,
+        on_press,
+    )
+}
+
+fn build_action_with_icon(
+    kind: ButtonKind,
+    icon_markup: &'static str,
+    label: impl IntoReactive<SharedString>,
+    el_ref: Option<&ElementRef>,
+    disabled: impl Fn() -> bool + 'static,
+    busy: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     let mut base = base_button()
         .on_press(on_press)
-        .disabled(busy)
+        .disabled(disabled)
         .busy(busy)
-        .h(px(34.0))
+        .h(px(ControlDensity::Standard.control_height()))
         .px_4()
         .flex_row()
         .items_center()
         .justify_center()
         .gap_1p5()
-        .rounded(radius)
-        .transition_transform()
-        .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
+        .rounded(move || radius_tier(RadiusTier::Md))
+        .transition()
+        .ease_out()
+        .duration(move || effective_duration_for(MotionToken::Hover))
+        .active(|s| s.scale(move || effective_scale(PRESS_SCALE)))
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.45));
-    if !reduce_motion() {
-        base = base.active(|s| s.scale(0.97));
+    if let Some(r) = el_ref {
+        base = base.element_ref(r);
     }
+
+    let leading_slot = move |fg: fn() -> AdaptiveColor| {
+        view()
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(when(busy, move || {
+                view()
+                    .size(px(16.0))
+                    .items_center()
+                    .justify_center()
+                    .style_when(move || !is_reduced_motion(), |s| s.animate_spin())
+                    .child(icons::svg_icon(icons::ROTATE_CW, 15.0, fg))
+            }))
+            .child(when(
+                move || !busy(),
+                move || icons::svg_icon(icon_markup, 15.0, fg),
+            ))
+    };
 
     match kind {
         ButtonKind::Primary => base
             .bg(move || theme().primary)
             .hover(|s| s.opacity(0.9))
             .active(|s| s.opacity(0.85))
-            .child(icons::svg_icon(icon_markup, 14.0, move || {
-                theme().primary_foreground
-            }))
+            .child(leading_slot(|| theme().primary_foreground))
             .child(
                 text(label)
                     .text_sm()
@@ -320,9 +411,7 @@ pub fn action_busy_with_icon(
             .bg(move || theme().destructive)
             .hover(|s| s.opacity(0.9))
             .active(|s| s.opacity(0.85))
-            .child(icons::svg_icon(icon_markup, 14.0, move || {
-                color("destructive-foreground")
-            }))
+            .child(leading_slot(|| color("destructive-foreground")))
             .child(
                 text(label)
                     .text_sm()
@@ -331,22 +420,20 @@ pub fn action_busy_with_icon(
             ),
         _ => base
             .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().background)
-            .hover(|s| s.bg(move || theme().accent))
-            .active(|s| s.bg(move || theme().muted))
-            .child(icons::svg_icon(icon_markup, 14.0, move || {
-                theme().foreground
-            }))
+            .border_color(move || border_color(BorderRole::Subtle))
+            .bg(move || surface_color(SurfaceRole::Base))
+            .hover(|s| s.bg(move || control_color(ControlRole::Hover)))
+            .active(|s| s.bg(move || control_color(ControlRole::Pressed)))
+            .child(leading_slot(|| theme().foreground))
             .child(
                 text(label)
                     .text_sm()
-                    .text_color(move || theme().foreground),
+                    .text_color(move || text_color_role(TextRole::Primary)),
             ),
     }
 }
 
-/// Slim, single-line conditional notice strip (shown only when user action is required).
+/// Slim, single-line conditional notice strip using Bento 2.0 `status/*/surface` & `foreground` roles (`I04`/`L`).
 pub fn inline_notice_bar(
     tone: ValueTone,
     icon_markup: &'static str,
@@ -361,10 +448,12 @@ pub fn inline_notice_bar(
         .items_center()
         .justify_between()
         .gap_3()
-        .rounded(radius)
+        .rounded(move || radius_tier(RadiusTier::Md))
         .border_1()
-        .border_color(move || tone.color().opacity(0.35))
-        .bg(move || tone.color().opacity(0.08))
+        .border_color(move || tone.foreground_color().opacity(0.35))
+        .bg(move || tone.surface_color())
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Swap))
         .child(
             view()
                 .flex_1()
@@ -372,12 +461,14 @@ pub fn inline_notice_bar(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(icons::svg_icon(icon_markup, 15.0, move || tone.color()))
+                .child(icons::svg_icon(icon_markup, 15.0, move || {
+                    tone.foreground_color()
+                }))
                 .child(
                     text(message)
                         .text_xs()
                         .number_of_lines(1)
-                        .text_color(move || theme().foreground),
+                        .text_color(move || text_color_role(TextRole::Primary)),
                 ),
         )
         .child(view().flex_shrink_0().child(trailing_action))

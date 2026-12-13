@@ -16,13 +16,14 @@ use super::actions::{
     refresh_cert_status, refresh_steam_accounts, start_accelerator, start_farming,
 };
 use super::getters::notices;
+use super::keymap::{desktop_keymap, load_persisted_keymap};
 use super::state::{
     AccelConfigState, AccountOrderState, AccountOverridesState, CloseBehaviorState,
-    FarmingSettingsState, FarmingSnapshotState, LastLoggedInAccountState, ScriptsState,
-    SteamPathOverrideState, TestModeState, ThemeModeState, accel_config_sig, account_order_sig,
-    account_overrides_sig, close_behavior_sig, ensure_engine, ensure_farmer, farming_settings_sig,
-    farming_snapshot_sig, last_logged_in_account_sig, scripts_sig, steam_path_override_sig,
-    test_mode_sig, theme_mode_sig,
+    FarmingSettingsState, FarmingSnapshotState, LastLoggedInAccountState, RouteHistoryState,
+    ScriptsState, SteamPathOverrideState, TestModeState, ThemeModeState, accel_config_sig,
+    account_order_sig, account_overrides_sig, close_behavior_sig, ensure_engine, ensure_farmer,
+    farming_settings_sig, farming_snapshot_sig, last_logged_in_account_sig, route_history_sig,
+    scripts_sig, steam_path_override_sig, test_mode_sig, theme_mode_sig,
 };
 
 const PREFS_STORAGE_KEY: &str = "baozi.prefs.v1";
@@ -399,10 +400,16 @@ pub fn load(test_mode: bool) {
     );
     farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
 
+    route_history_sig().set(RouteHistoryState::default());
+
     if test_mode {
+        desktop_keymap().reset_all();
+        desktop_keymap().set_recording(false);
         bento::shell::init_autostart_for_test(false);
         return;
     }
+
+    load_persisted_keymap();
 
     if migrated_cookies {
         persist_prefs();

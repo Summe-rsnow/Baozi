@@ -1,6 +1,6 @@
 [package]
 name = "nsh-app-baozi"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
@@ -11,9 +11,9 @@ publish = false
 [workspace]
 
 [dependencies]
-nsh-core = { version = "=0.8.0", features = ["svg"] }
-nsh-base = { version = "=0.8.0", default-features = false }
-bento = { git = "https://github.com/Summe-rsnow/Bento.git", tag = "v1.11.0" }
+nsh-core = { version = "=0.9.0", features = ["svg"] }
+nsh-base = { version = "=0.9.0", default-features = false }
+bento = { git = "https://github.com/Summe-rsnow/Bento.git", tag = "v2.0.0" }
 base64 = "0.23"
 brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1"
@@ -40,18 +40,18 @@ url = "2.5"
 webpki-roots = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.8.0", default-features = false, features = ["svg"] }
+nsh-platform-linux = { version = "=0.9.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.8.0", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "=0.9.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.8.0", default-features = false, features = ["svg"] }
+nsh-platform-windows = { version = "=0.9.0", default-features = false, features = ["svg"] }
 winreg = "0.56"
 
 [dev-dependencies]
-nsh-engine = { version = "=0.8.0", default-features = false }
-nsh-testing = { version = "=0.8.0", default-features = false }
+nsh-engine = { version = "=0.9.0", default-features = false }
+nsh-testing = { version = "=0.9.0", default-features = false }
 
 # [patch."https://github.com/Summe-rsnow/Bento.git"]
 # bento = { path = "../Bento" }

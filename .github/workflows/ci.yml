@@ -15,11 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Guard against local Cargo [patch]
+      - name: Guard against local Cargo [patch] and path overrides
         shell: bash
         run: |
           if grep -Eq '^[[:space:]]*\[patch\.' Cargo.toml; then
             echo "::error::Uncommented [patch] block found in Cargo.toml"
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*(bento|mochi)[[:space:]]*=[[:space:]]*\{([^}]*[[:space:],])?path[[:space:]]*=' Cargo.toml; then
+            echo "::error::Uncommented local path dependency for bento/mochi found in Cargo.toml"
             exit 1
           fi
 

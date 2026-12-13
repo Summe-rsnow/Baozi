@@ -197,3 +197,77 @@ fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -
     assert_eq!(TRAY_EFFECT_RUNS.load(Ordering::SeqCst), 2);
     Ok(())
 }
+
+#[test]
+fn baozi_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_json() {
+    use bento::keymap::{
+        actions as keymap_actions, KeymapRebindError, PersistedKeymap, ShortcutValidationError,
+    };
+    use nsh_core::platform::Os;
+
+    use super::keymap::build_baozi_keymap_registry;
+
+    let mut reg = build_baozi_keymap_registry();
+    assert_eq!(
+        reg.effective_shortcut(keymap_actions::APP_SETTINGS),
+        Some("mod+,")
+    );
+    assert_eq!(
+        reg.effective_shortcut(keymap_actions::APP_REFRESH),
+        Some("mod+r")
+    );
+    assert_eq!(
+        reg.effective_shortcut(keymap_actions::NAVIGATION_BACK),
+        Some("alt+left")
+    );
+    assert_eq!(
+        reg.effective_shortcut(keymap_actions::WINDOW_FULLSCREEN),
+        Some("alt+enter")
+    );
+
+    let os = Os::Windows;
+    for action in reg.actions() {
+        let raw = reg.effective_shortcut(&action.id).unwrap();
+        assert!(
+            bento::keymap::validate_desktop_shortcut(raw, os).is_ok(),
+            "default action {} shortcut {raw} must be valid",
+            action.id
+        );
+    }
+
+    // F11 must be safely rejected as OS-reserved.
+    assert!(matches!(
+        reg.rebind(keymap_actions::WINDOW_FULLSCREEN, "F11", os),
+        Err(KeymapRebindError::Validation(
+            ShortcutValidationError::Reserved { .. }
+        ))
+    ));
+
+    // Overlapping Global conflict must be detected cleanly.
+    assert!(matches!(
+        reg.rebind(keymap_actions::APP_REFRESH, "ctrl+,", os),
+        Err(KeymapRebindError::Conflict {
+            ref existing_action_id,
+            ..
+        }) if existing_action_id == keymap_actions::APP_SETTINGS
+    ));
+
+    // Rebind, persist to JSON, restore, and reset.
+    reg.rebind(keymap_actions::APP_REFRESH, "ctrl+shift+r", os)
+        .unwrap();
+    let json = reg.to_persisted().to_json_string().unwrap();
+    let parsed = PersistedKeymap::from_json_str(&json).unwrap();
+
+    let mut restored = build_baozi_keymap_registry();
+    restored.apply_persisted(&parsed, os);
+    assert_eq!(
+        restored.effective_shortcut(keymap_actions::APP_REFRESH),
+        Some("ctrl+shift+r")
+    );
+
+    restored.reset_all();
+    assert_eq!(
+        restored.effective_shortcut(keymap_actions::APP_REFRESH),
+        Some("mod+r")
+    );
+}

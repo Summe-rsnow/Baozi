@@ -8,6 +8,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use bento::motion::{
+    effective_duration_for, effective_scale, is_reduced_motion, trigger_layout_animation,
+    MotionToken, PRESS_SCALE, SWAP_MS,
+};
 use nsh_base::{button as base_button, theme};
 use nsh_core::element::{ClaimRequest, ResponderEvent, TouchClaim};
 use nsh_core::prelude::*;
@@ -15,9 +19,11 @@ use nsh_core::prelude::*;
 use crate::accounts::{PersonaState, SteamAccount};
 use crate::store::{self, Route};
 use crate::ui::{
-    ButtonKind, MOTION_FAST_MS, ValueTone, action_with_icon, card, destructive_menu_item,
-    empty_state, focus_ring, hint_tooltip, icons, more_menu_trigger, page_banner, search_input,
-    status_badge, styled_menu, styled_menu_item, styled_menu_separator,
+    action_with_icon, border_color, card, control_color, destructive_menu_item, empty_state,
+    focus_ring, hint_tooltip, icons, more_menu_trigger, page_banner, radius_tier, search_input,
+    status_badge, styled_menu, styled_menu_item, styled_menu_separator, surface_color,
+    text_color_role, BorderRole, ButtonKind, ControlRole, RadiusTier, SurfaceRole, TextRole,
+    ValueTone,
 };
 
 use super::format_login_timestamp;
@@ -119,9 +125,9 @@ fn toolbar() -> impl IntoElement {
             .text_xs()
             .text_color(move || {
                 if store::is_steam_running() {
-                    ValueTone::Ok.color()
+                    ValueTone::Ok.foreground_color()
                 } else {
-                    theme().muted_foreground
+                    text_color_role(TextRole::Secondary)
                 }
             }),
         )
@@ -224,7 +230,6 @@ fn account_portrait_card(
     drag_active: Signal<Option<ActiveCardDrag>>,
     drop_target: Signal<Option<String>>,
 ) -> impl IntoElement {
-    let fade_ms = if reduce_motion() { 0.0 } else { 150.0 };
     let card_id = acc_sig.with_untracked(|a| a.steam_id64.clone());
 
     let id_layout = card_id.clone();
@@ -276,8 +281,8 @@ fn account_portrait_card(
         })
         .scale(move || {
             let active = drag_active.with(|d| d.as_ref().is_some_and(|a| a.id == id_is_drag_scale));
-            if active && !reduce_motion() {
-                1.03_f32
+            if active {
+                effective_scale(1.03)
             } else {
                 1.0_f32
             }
@@ -290,9 +295,9 @@ fn account_portrait_card(
         .bg(move || {
             let targeted = drop_target.with(|t| t.as_deref() == Some(id_bg.as_str()));
             if targeted {
-                theme().accent
+                control_color(ControlRole::Selected)
             } else {
-                theme().card
+                surface_color(SurfaceRole::Raised)
             }
         })
         .border_color(move || {
@@ -303,10 +308,12 @@ fn account_portrait_card(
             } else if store::is_last_logged_in_account(&id_border) {
                 theme().primary.opacity(0.55)
             } else {
-                theme().border
+                border_color(BorderRole::Subtle)
             }
         })
-        .hover(|s| s.border_color(move || theme().ring))
+        .hover(|s| s.border_color(move || border_color(BorderRole::Focus)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
         .on_layout(move |bounds: &Bounds<Points>| {
             frames_layout.borrow_mut().insert(id_layout.clone(), *bounds);
         })
@@ -366,6 +373,7 @@ fn account_portrait_card(
             drag_active.set(None);
             drop_target.set(None);
             if let (Some(drag), Some(target_id)) = (active, target) {
+                trigger_layout_animation(MotionToken::Layout);
                 store::reorder_steam_account(&drag.id, &target_id);
             }
         })
@@ -375,7 +383,7 @@ fn account_portrait_card(
         })
         .child({
             // Primary clickable area: avatar + identity + timestamp -> switch account
-            let mut btn = base_button()
+            base_button()
                 .on_press(move || store::switch_steam_account(acc_sig.get_untracked()))
                 .disabled(store::is_accounts_busy)
                 .accessibility_label(move || {
@@ -390,27 +398,26 @@ fn account_portrait_card(
                 })
                 .w_full()
                 .gap_2()
-                .rounded(px(6.0))
-                .transition_transform()
-                .duration(move || if reduce_motion() { 0.0 } else { MOTION_FAST_MS })
+                .rounded(move || radius_tier(RadiusTier::Md))
+                .transition()
+                .ease_out()
+                .duration(move || effective_duration_for(MotionToken::Hover))
+                .active(|s| s.scale(move || effective_scale(PRESS_SCALE)))
                 .focus_visible(focus_ring)
-                .disabled_style(|s| s.opacity(0.6));
-            if !reduce_motion() {
-                btn = btn.active(|s| s.scale(0.98));
-            }
-            btn.child(
+                .disabled_style(|s| s.opacity(0.6))
+                .child(
                     // Square Steam avatar (144x144) with local cache or clean fallback
                     view()
                         .w(px(144.0))
                         .h(px(144.0))
                         .relative()
                         .overflow_hidden()
-                        .rounded(px(6.0))
-                        .bg(move || theme().muted)
+                        .rounded(move || radius_tier(RadiusTier::Md))
+                        .bg(move || surface_color(SurfaceRole::Inset))
                         .items_center()
                         .justify_center()
                         .child(icons::svg_icon(icons::USER, 36.0, move || {
-                            theme().muted_foreground.opacity(0.45)
+                            text_color_role(TextRole::Secondary).opacity(0.45)
                         }))
                         .child(when(
                             move || {
@@ -418,6 +425,11 @@ fn account_portrait_card(
                                 store::account_avatar_src(&id).is_some()
                             },
                             move || {
+                                let fade_ms = if untracked(is_reduced_motion) {
+                                    0.0
+                                } else {
+                                    SWAP_MS
+                                };
                                 image(move || {
                                     let id = acc_sig.with(|a| a.steam_id64.clone());
                                     store::account_avatar_src(&id)

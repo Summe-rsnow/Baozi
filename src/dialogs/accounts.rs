@@ -1,12 +1,12 @@
 //! Modal overlays for editing and removing Steam accounts.
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::accounts::PersonaState;
 use crate::store;
 use crate::ui::{
-    ButtonKind, action, confirm_dialog, filter_chip, modal_dialog, text_field,
+    action, confirm_dialog, filter_chip, modal_dialog, mono_font, text_color_role, text_field,
+    ButtonKind, TextRole,
 };
 
 use super::field_label;
@@ -36,9 +36,10 @@ pub fn account_editor_overlay() -> impl IntoElement {
                     .gap_3()
                     .child(
                         text(format!("编辑账号设置 — {display_name}"))
+                            .role(AccessibilityRole::Header)
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
+                            .text_color(move || text_color_role(TextRole::Primary)),
                     )
                     .child(
                         text(format!(
@@ -46,8 +47,9 @@ pub fn account_editor_overlay() -> impl IntoElement {
                             acc.steam_id64, acc.account_name
                         ))
                         .text_xs()
-                        .font_family(crate::ui::mono_font)
-                        .text_color(move || theme().muted_foreground),
+                        .font_family(mono_font)
+                        .tabular_nums()
+                        .text_color(move || text_color_role(TextRole::Secondary)),
                     )
                     .child(
                         view()

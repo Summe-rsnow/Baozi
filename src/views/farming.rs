@@ -2,15 +2,16 @@
 //! - 仅在本地 Steam 客户端运行后允许启动挂卡，直连 `steamclient64.dll` IPC 模拟游戏运行
 //! - 挂卡策略统一归入「设置」页管理，本页专注队列展示、一键启停与运行日志
 
-use nsh_base::theme;
+use bento::motion::{effective_duration_for, MotionToken};
 use nsh_core::prelude::*;
 
 use crate::farming::BadgeGame;
 use crate::store::{self, FarmingSubTab, Route};
 use crate::ui::{
-    ButtonKind, ValueTone, action_busy, action_sm, action_with_icon, card, color, empty_state,
-    icons, mono_font, more_menu_trigger, page_banner, section_header, status_badge, styled_menu,
-    styled_menu_item, underline_tab, underline_tab_bar,
+    action_busy, action_sm, action_with_icon, action_with_icon_ref, border_color, card, color,
+    empty_state, icons, mono_font, more_menu_trigger, page_banner, radius_tier, section_header,
+    status_badge, styled_menu, styled_menu_item, surface_color, text_color_role, underline_tab,
+    underline_tab_bar, BorderRole, ButtonKind, RadiusTier, SurfaceRole, TextRole, ValueTone,
 };
 
 pub fn farming_view() -> impl IntoElement {
@@ -38,6 +39,8 @@ pub fn farming_view() -> impl IntoElement {
 }
 
 fn header_banner() -> impl IntoElement {
+    let add_game_ref = element_ref();
+    let add_game_ref_press = add_game_ref;
     let actions = view()
         .flex_row()
         .items_center()
@@ -67,12 +70,13 @@ fn header_banner() -> impl IntoElement {
                 store::stop_farming,
             )
         }))
-        .child(action_with_icon(
+        .child(action_with_icon_ref(
             ButtonKind::Secondary,
             icons::PLUS,
             "添加游戏",
+            &add_game_ref,
             store::is_farming_busy,
-            || store::set_farming_manual_app_dialog_open(true),
+            move || store::open_farming_manual_app_dialog_from(add_game_ref_press),
         ))
         .child(action_with_icon(
             ButtonKind::Secondary,
@@ -178,7 +182,7 @@ fn tab_strip() -> impl IntoElement {
             })
             .text_xs()
             .tabular_nums()
-            .text_color(move || theme().muted_foreground),
+            .text_color(move || text_color_role(TextRole::Secondary)),
         );
 
     underline_tab_bar(tabs, trailing)
@@ -196,10 +200,10 @@ fn queue_panel() -> impl IntoElement {
                     .w_full()
                     .px_3p5()
                     .py_2p5()
-                    .rounded(px(8.0))
+                    .rounded(move || radius_tier(RadiusTier::Md))
                     .border_1()
-                    .border_color(move || theme().destructive.opacity(0.4))
-                    .bg(move || theme().destructive.opacity(0.08))
+                    .border_color(move || ValueTone::Bad.foreground_color().opacity(0.4))
+                    .bg(move || ValueTone::Bad.surface_color())
                     .child(
                         text(move || {
                             store::farming_snapshot()
@@ -207,7 +211,7 @@ fn queue_panel() -> impl IntoElement {
                                 .unwrap_or_default()
                         })
                         .text_xs()
-                        .text_color(move || theme().destructive),
+                        .text_color(move || ValueTone::Bad.foreground_color()),
                     )
             },
         ))
@@ -303,7 +307,7 @@ fn build_queue_items() -> Vec<QueueItem> {
 fn virtualized_queue_list() -> impl IntoElement {
     let items = computed(build_queue_items);
 
-    virtual_list(
+    list(
         move || items.with(Vec::len),
         move |at| {
             let entry = computed(move || items.with(|v| v.get(at.index()).cloned()));
@@ -345,6 +349,7 @@ fn virtualized_queue_list() -> impl IntoElement {
                 }))
         },
     )
+    .test_id("farming-queue-list")
     .keys(move || items.with(|v| v.iter().map(QueueItem::key).collect::<Vec<u64>>()))
     .estimated_item_size(px(62.0))
     .flex_1()
@@ -391,13 +396,15 @@ fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
         .gap_3()
         .border_color(move || {
             if is_active() {
-                ValueTone::Ok.color().opacity(0.4)
+                ValueTone::Ok.foreground_color().opacity(0.4)
             } else {
-                theme().border
+                border_color(BorderRole::Subtle)
             }
         })
-        .style_when(is_active, |s| s.bg(move || ValueTone::Ok.color().opacity(0.05)))
-        .hover(|s| s.bg(move || theme().muted))
+        .style_when(is_active, |s| s.bg(move || ValueTone::Ok.surface_color()))
+        .hover(|s| s.bg(move || surface_color(SurfaceRole::Inset)))
+        .transition_colors()
+        .duration(move || effective_duration_for(MotionToken::Hover))
         .child(when(is_active, || {
             view()
                 .absolute()
@@ -406,7 +413,7 @@ fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
                 .bottom(px(6.0))
                 .w(px(3.0))
                 .rounded_full()
-                .bg(move || ValueTone::Ok.color())
+                .bg(move || ValueTone::Ok.foreground_color())
         }))
         .child(
             view()
@@ -438,9 +445,9 @@ fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
                             .number_of_lines(1)
                             .text_color(move || {
                                 if is_blacklisted() {
-                                    theme().muted_foreground
+                                    text_color_role(TextRole::Secondary)
                                 } else {
-                                    theme().foreground
+                                    text_color_role(TextRole::Primary)
                                 }
                             }),
                         )
@@ -489,7 +496,7 @@ fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
                     })
                     .text_xs()
                     .tabular_nums()
-                    .text_color(move || theme().muted_foreground),
+                    .text_color(move || text_color_role(TextRole::Secondary)),
                 ),
         )
         .child(
@@ -573,7 +580,7 @@ fn logs_panel() -> impl IntoElement {
                     text(move || format!("原生挂卡日志（共 {} 条）", store::farming_log_count()))
                         .text_xs()
                         .tabular_nums()
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(move || text_color_role(TextRole::Secondary)),
                 )
                 .child(action_sm(ButtonKind::Ghost, "清空日志", store::clear_farming_logs)),
         )
@@ -581,13 +588,13 @@ fn logs_panel() -> impl IntoElement {
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                .rounded(px(8.0))
+                .rounded(move || radius_tier(RadiusTier::Md))
                 .border_1()
                 .border_color(move || color("terminal-border"))
                 .bg(move || color("terminal"))
                 .p_2()
                 .child(
-                    virtual_list(store::farming_log_count, move |at| {
+                    list(store::farming_log_count, move |at| {
                         let entry = computed(move || store::farming_log_at(at.index()));
                         view()
                             .w_full()
@@ -605,7 +612,7 @@ fn logs_panel() -> impl IntoElement {
                                 .text_xs()
                                 .font_family(mono_font)
                                 .tabular_nums()
-                                .text_color(move || theme().muted_foreground),
+                                .text_color(move || text_color_role(TextRole::Secondary)),
                             )
                             .child(
                                 text(move || {
@@ -621,13 +628,14 @@ fn logs_panel() -> impl IntoElement {
                                         opt.as_ref().is_some_and(|l| l.level == "error")
                                     });
                                     if is_err {
-                                        theme().destructive
+                                        ValueTone::Bad.foreground_color()
                                     } else {
                                         color("terminal-foreground")
                                     }
                                 }),
                             )
                     })
+                    .test_id("farming-logs-list")
                     .keys(store::farming_log_ids)
                     .estimated_item_size(px(22.0))
                     .flex_1()
