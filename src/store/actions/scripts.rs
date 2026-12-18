@@ -42,8 +42,7 @@ pub fn save_script_from_source_with_name(
 ) -> Result<(), String> {
     let targets_builtin = built_in
         || existing_id.as_deref().is_some_and(|id| {
-            scripts_sig()
-                .with_untracked(|list| list.0.iter().any(|s| s.id == id && s.built_in))
+            scripts_sig().with_untracked(|list| list.0.iter().any(|s| s.id == id && s.built_in))
         });
     if targets_builtin {
         return Err("内置预设脚本仅支持只读预览；如需自定义修改，请复制源码后新建脚本".to_owned());

@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use ca::{CertificateAuthority, DynamicCertResolver, ensure_ca_files};
-pub(crate) use trust_store::{install_ca_machine_direct, uninstall_ca_machine_direct};
 pub use trust_store::{
     inspect_ca_status, inspect_ca_status_in_dir, install_ca_windows, uninstall_ca_windows,
 };
+pub(crate) use trust_store::{install_ca_machine_direct, uninstall_ca_machine_direct};
 
 pub const ROOT_CA_COMMON_NAME: &str = "Baozi Local Steam Root CA";
 pub const ROOT_CA_ORG: &str = "Baozi";

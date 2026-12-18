@@ -5,7 +5,7 @@
 //! 2. `Steam 创意工坊大图修复` (`builtin-workshop-image-repair`)
 //! 3. `Steam 自动探索队列` (`builtin-auto-discovery-queue`)
 
-use super::{parse_userscript, UserScript};
+use super::{UserScript, parse_userscript};
 
 const PRESET_AGE_GATE_BYPASS: &str = r##"// ==UserScript==
 // @name         Steam 跳过年龄验证
@@ -490,7 +490,10 @@ const PRESET_AUTO_DISCOVERY_QUEUE: &str = r##"// ==UserScript==
 pub fn built_in_steam_scripts() -> Vec<UserScript> {
     let presets = [
         ("builtin-age-gate-bypass", PRESET_AGE_GATE_BYPASS),
-        ("builtin-workshop-image-repair", PRESET_WORKSHOP_IMAGE_REPAIR),
+        (
+            "builtin-workshop-image-repair",
+            PRESET_WORKSHOP_IMAGE_REPAIR,
+        ),
         ("builtin-auto-discovery-queue", PRESET_AUTO_DISCOVERY_QUEUE),
     ];
 

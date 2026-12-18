@@ -109,7 +109,9 @@ mod win_steam {
                 }
                 if client.is_null() {
                     let _ = FreeLibrary(module);
-                    return Err("无法创建 ISteamClient 接口，请确认 Steam 客户端版本正常".to_string());
+                    return Err(
+                        "无法创建 ISteamClient 接口，请确认 Steam 客户端版本正常".to_string()
+                    );
                 }
 
                 let vtable = *(client as *const *const *const c_void);
@@ -133,14 +135,15 @@ mod win_steam {
                     let _ = release_pipe(client, pipe);
                     let _ = FreeLibrary(module);
                     return Err(
-                        "连接本地 Steam 会话失败，请确认 Steam 已启动且已登录账号".to_string(),
+                        "连接本地 Steam 会话失败，请确认 Steam 已启动且已登录账号".to_string()
                     );
                 }
 
                 // Periodically drain Steam IPC callbacks so the pipe stays healthy during
                 // long multi-game idling sessions.
                 let pump_stop = Arc::new(AtomicBool::new(false));
-                let get_cb_ptr = GetProcAddress(module, c"Steam_BGetCallback".as_ptr().cast::<u8>());
+                let get_cb_ptr =
+                    GetProcAddress(module, c"Steam_BGetCallback".as_ptr().cast::<u8>());
                 let free_cb_ptr =
                     GetProcAddress(module, c"Steam_FreeLastCallback".as_ptr().cast::<u8>());
                 let pump_handle = if !get_cb_ptr.is_null() && !free_cb_ptr.is_null() {
@@ -242,7 +245,11 @@ mod win_steam {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let Some(app_id) = args.get(1).and_then(|s| s.trim().parse::<u32>().ok()).filter(|&id| id > 0) else {
+    let Some(app_id) = args
+        .get(1)
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&id| id > 0)
+    else {
         eprintln!("ERR 缺少有效的 AppID 参数");
         std::process::exit(2);
     };

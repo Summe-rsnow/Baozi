@@ -1,6 +1,6 @@
 //! URL matching engine for `@match`, `@include`, and `@exclude` userscript rules.
 
-use regex::Regex;
+use regex_lite::Regex;
 use url::Url;
 
 use super::UserScript;
@@ -108,7 +108,9 @@ fn try_match_pattern(pat: &str, url: &str) -> Option<bool> {
     let (pat_host_only, pat_port) = split_host_port(host_pat);
     if let Some(expected_port) = pat_port {
         let actual_port = parsed.port_or_known_default();
-        if expected_port != "*" && actual_port.map(|p| p.to_string()).as_deref() != Some(expected_port) {
+        if expected_port != "*"
+            && actual_port.map(|p| p.to_string()).as_deref() != Some(expected_port)
+        {
             return Some(false);
         }
     }
@@ -183,7 +185,7 @@ fn wildcard_matches(glob: &str, text: &str, case_insensitive: bool) -> bool {
         if ch == '*' {
             regex_src.push_str(".*");
         } else {
-            regex_src.push_str(&regex::escape(&ch.to_string()));
+            regex_src.push_str(&regex_lite::escape(&ch.to_string()));
         }
     }
     regex_src.push('$');

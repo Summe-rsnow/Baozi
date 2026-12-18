@@ -136,9 +136,7 @@ impl AcceleratorEngine {
                 let https_addr: SocketAddr = ([127, 0, 0, 1], 443).into();
                 let (https_listener, http_listener) = runtime.block_on(async {
                     let https = TcpListener::bind(https_addr).await.map_err(|e| {
-                        format!(
-                            "无法监听 127.0.0.1:443（端口可能被占用或缺少管理员权限）: {e}"
-                        )
+                        format!("无法监听 127.0.0.1:443（端口可能被占用或缺少管理员权限）: {e}")
                     })?;
                     let http = if config.enable_http80_redirect {
                         match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 80))).await {

@@ -18,7 +18,7 @@ pub use script_editor::{confirm_delete_script_overlay, script_editor_overlay};
 use nsh_core::prelude::*;
 
 use crate::store;
-use crate::ui::{text_color_role, TextRole};
+use crate::ui::{TextRole, text_color_role};
 
 /// Shared Bento About & GitHub Releases update checker dialog.
 pub fn about_dialog_overlay() -> impl IntoElement {

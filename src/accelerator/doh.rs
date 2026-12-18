@@ -156,15 +156,13 @@ impl DohResolver {
 
         // 4. Fallback to system DNS (skip loopback for external hostnames so Hosts443 never loops).
         let allow_loopback = clean_host == "localhost";
-        let addrs = (clean_host.as_str(), 443)
-            .to_socket_addrs()
-            .map_err(|e| {
-                if last_err.is_empty() {
-                    format!("Failed to resolve `{clean_host}` via DoH and system DNS: {e}")
-                } else {
-                    format!("Failed to resolve `{clean_host}` (DoH/UDP: {last_err}; system DNS: {e})")
-                }
-            })?;
+        let addrs = (clean_host.as_str(), 443).to_socket_addrs().map_err(|e| {
+            if last_err.is_empty() {
+                format!("Failed to resolve `{clean_host}` via DoH and system DNS: {e}")
+            } else {
+                format!("Failed to resolve `{clean_host}` (DoH/UDP: {last_err}; system DNS: {e})")
+            }
+        })?;
 
         let mut resolved: Vec<IpAddr> = Vec::new();
         for sa in addrs {
@@ -258,11 +256,9 @@ fn query_doh_endpoint(
     let prefer_json = lower.contains("/resolve");
 
     if prefer_json {
-        query_doh_json(agent, endpoint, host)
-            .or_else(|_| query_doh_wire(agent, endpoint, host))
+        query_doh_json(agent, endpoint, host).or_else(|_| query_doh_wire(agent, endpoint, host))
     } else {
-        query_doh_wire(agent, endpoint, host)
-            .or_else(|_| query_doh_json(agent, endpoint, host))
+        query_doh_wire(agent, endpoint, host).or_else(|_| query_doh_json(agent, endpoint, host))
     }
 }
 
@@ -341,7 +337,9 @@ pub(crate) fn encode_dns_query_a(host: &str) -> Result<Vec<u8>, String> {
 
     let mut out = Vec::with_capacity(trimmed.len() + 20);
     // Transaction ID (0x1234), Flags (0x0100 = standard query, RD=1), QDCOUNT=1, AN/NS/AR=0
-    out.extend_from_slice(&[0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    out.extend_from_slice(&[
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
 
     for label in trimmed.split('.') {
         let bytes = label.as_bytes();

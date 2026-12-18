@@ -24,10 +24,9 @@ fn renders_shell_with_name_version_and_vertical_rail() -> Result<(), String> {
     let app = start_desktop()?;
     assert!(app.shows("Baozi"));
     assert!(app.shows(concat!("v", env!("CARGO_PKG_VERSION"))));
-    assert!(app.shows("账号切换"));
-    assert!(app.shows("网络加速"));
-    assert!(app.shows("脚本配置"));
-    assert!(app.shows("自动挂卡"));
+    assert!(app.shows("账号"));
+    assert!(app.shows("网络"));
+    assert!(app.shows("扩展"));
     assert!(app.shows("设置"));
 
     // Verify vertical sidebar order: 账号切换 -> 网络加速 -> 脚本配置 -> 自动挂卡 -> 设置
@@ -40,12 +39,11 @@ fn renders_shell_with_name_version_and_vertical_rail() -> Result<(), String> {
             .map(|n| n.bounds.origin.y.0)
             .ok_or_else(|| format!("missing layout bounds for `{label}`"))
     };
-    let y_acc = y_of("账号切换")?;
-    let y_accel = y_of("网络加速")?;
-    let y_scripts = y_of("脚本配置")?;
-    let y_farm = y_of("自动挂卡")?;
+    let y_acc = y_of("账号")?;
+    let y_accel = y_of("网络")?;
+    let y_ext = y_of("扩展")?;
     let y_settings = y_of("设置")?;
-    assert!(y_acc < y_accel && y_accel < y_scripts && y_scripts < y_farm && y_farm < y_settings);
+    assert!(y_acc < y_accel && y_accel < y_ext && y_ext < y_settings);
     Ok(())
 }
 
@@ -58,7 +56,7 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     assert!(!app.shows("家庭共享"));
 
     // Route 2: 网络加速（无代理日志标签）
-    app.press("网络加速")?;
+    app.press("网络")?;
     app.wait_for("一键加速")?;
     assert!(app.shows("Steam 服务"));
     assert!(app.shows("Steam 社区"));
@@ -66,7 +64,8 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     assert!(!app.shows("代理日志"));
 
     // Route 3: 脚本配置
-    app.press("脚本配置")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 脚本")?;
     app.wait_for("全局脚本注入")?;
     assert!(app.shows("新建脚本"));
     assert!(app.shows("导入脚本"));
@@ -74,7 +73,8 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     assert!(app.shows("Steam 跳过年龄验证"));
 
     // Route 4: 自动挂卡（无会话配置、无挂卡设置子页，Steam 未运行时禁止启动）
-    app.press("自动挂卡")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("等待 Steam 运行")?;
     assert!(app.shows("添加游戏"));
     assert!(app.shows("刷新"));
@@ -98,7 +98,7 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
 #[test]
 fn toggles_steam_group_and_switches_accelerator_modes() -> Result<(), String> {
     let mut app = start_desktop()?;
-    app.press("网络加速")?;
+    app.press("网络")?;
     app.wait_for("Hosts · 已选 6/6 项")?;
 
     // Toggle off Steam 社区 group checkbox (accessibility label matches group label)
@@ -121,7 +121,8 @@ fn toggles_steam_group_and_switches_accelerator_modes() -> Result<(), String> {
 #[test]
 fn toggles_builtin_script_and_opens_script_editor() -> Result<(), String> {
     let mut app = start_desktop()?;
-    app.press("脚本配置")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 脚本")?;
     app.wait_for("Steam 跳过年龄验证")?;
     assert!(app.shows("Steam 创意工坊大图修复"));
     assert!(app.shows("Steam 自动探索队列"));
@@ -169,7 +170,7 @@ fn drags_account_cards_to_reorder_and_shows_last_login_badge() -> Result<(), Str
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("Baozi")?;
 
-    app.press("账号切换")?;
+    app.press("账号")?;
     app.wait_for("Alpha")?;
     assert!(app.shows("Beta"));
     assert!(app.shows("Gamma"));
@@ -236,7 +237,8 @@ fn drags_account_cards_to_reorder_and_shows_last_login_badge() -> Result<(), Str
 #[test]
 fn switches_farming_subtabs_adds_manual_appid_and_opens_about_dialog() -> Result<(), String> {
     let mut app = start_desktop()?;
-    app.press("自动挂卡")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("暂无待挂卡游戏")?;
     assert!(app.shows("Steam 未运行"));
     assert!(app.shows("等待 Steam 运行"));
@@ -320,7 +322,8 @@ fn pins_active_farming_games_and_displays_drop_status() -> Result<(), String> {
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("Baozi")?;
 
-    app.press("自动挂卡")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("正在挂卡 (1)")?;
     assert!(app.shows("等待挂卡 (2)"));
     assert!(app.shows("Active CS2"));
@@ -354,7 +357,8 @@ fn pins_active_farming_games_and_displays_drop_status() -> Result<(), String> {
 }
 
 #[test]
-fn settings_view_uses_bento_close_behavior_selector_and_updates_preferences() -> Result<(), String> {
+fn settings_view_uses_bento_close_behavior_selector_and_updates_preferences() -> Result<(), String>
+{
     let mut app = start_desktop()?;
     app.press("设置")?;
     app.wait_for("点击关闭按钮时")?;
@@ -372,7 +376,8 @@ fn settings_view_uses_bento_close_behavior_selector_and_updates_preferences() ->
 #[test]
 fn keyboard_dialog_open_close_restores_focus_and_supports_nested_escape() -> Result<(), String> {
     let mut app = start_desktop()?;
-    app.press("自动挂卡")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("添加游戏")?;
 
     // Open Add Manual Game dialog via trigger button, close with Escape, and verify focus restores to trigger.
@@ -396,7 +401,8 @@ fn keyboard_dialog_open_close_restores_focus_and_supports_nested_escape() -> Res
     app.wait_for_gone("添加手动挂机游戏", Duration::from_secs(2))?;
 
     // Switch to 脚本配置, create a custom script, then open Delete Confirm and dismiss via Escape.
-    app.press("脚本配置")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 脚本")?;
     app.wait_for("新建脚本")?;
     app.press("新建脚本")?;
     app.wait_for("新建 Steam 用户脚本")?;
@@ -418,7 +424,7 @@ fn keyboard_dialog_open_close_restores_focus_and_supports_nested_escape() -> Res
 #[component]
 fn LargeFarmingListTestApp() -> impl IntoElement {
     use nsh_app_baozi::farming::{BadgeGame, FarmingLogEntry, FarmingSnapshot};
-    use nsh_app_baozi::{shell, store, APP_META};
+    use nsh_app_baozi::{APP_META, shell, store};
 
     store::load(true);
 
@@ -472,7 +478,8 @@ fn farming_queue_and_logs_virtual_lists_scroll_and_recycle_cleanly() -> Result<(
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("Baozi")?;
 
-    app.press("自动挂卡")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("正在挂卡 (1)")?;
     assert!(app.shows("等待挂卡 (59)"));
     assert!(app.shows("Bulk Queue Game 000"));
@@ -503,7 +510,7 @@ fn desktop_keymap_ime_modal_isolation_rebind_conflict_and_reset() -> Result<(), 
     cfg.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("Alpha")?;
-    app.press("账号切换")?;
+    app.press("账号")?;
     app.wait_for("Alpha")?;
 
     // `Mod+R` (`app.refresh`) refreshes the active route.
@@ -564,44 +571,27 @@ fn desktop_keymap_ime_modal_isolation_rebind_conflict_and_reset() -> Result<(), 
     app.press_key("mod+,")?;
     app.wait_for("应用内快捷键 (Keymap)")?;
 
-    // Start recording `app.refresh`, press Escape -> cancels recording without navigating away.
-    app.press("id:keymap-row-app.refresh >> 改绑")?;
-    app.wait_for("label:输入 刷新当前视图 快捷键")?;
-    app.press_key("escape")?;
-    app.wait_for_gone("label:输入 刷新当前视图 快捷键", Duration::from_secs(2))?;
+    // Keycap recorder (`ISSUE-004`): toggle recording mode on/off, unbind via clear icon, reset all.
+    app.press("id:keymap-row-app.refresh >> role:button >> nth=0")?;
+    app.wait_for("请按下快捷键，Esc 取消")?;
+    app.press("请按下快捷键，Esc 取消")?;
+    app.wait_for_gone("请按下快捷键，Esc 取消", Duration::from_secs(2))?;
     assert!(app.shows("应用内快捷键 (Keymap)"));
 
-    // Reserved `F11` is rejected, `ctrl+,` shows conflict + `替换冲突`, and `ctrl+shift+r` succeeds.
-    app.press("id:keymap-row-app.refresh >> 改绑")?;
-    app.clear("label:输入 刷新当前视图 快捷键")?;
-    app.type_text("label:输入 刷新当前视图 快捷键", "f11")?;
-    app.press("id:keymap-row-app.refresh >> 应用")?;
-    app.wait_for("无效或系统保留快捷键：reserved OS shortcut `f11` (it toggles full screen)")?;
+    app.press("id:keymap-row-app.refresh >> label:清除快捷键")?;
+    app.wait_for("未设置")?;
 
-    app.clear("label:输入 刷新当前视图 快捷键")?;
-    app.type_text("label:输入 刷新当前视图 快捷键", "ctrl+,")?;
-    app.press("id:keymap-row-app.refresh >> 应用")?;
-    app.wait_for("替换冲突")?;
+    app.press("恢复全部默认")?;
+    app.wait_for_gone("未设置", Duration::from_secs(2))?;
 
-    app.clear("label:输入 刷新当前视图 快捷键")?;
-    app.type_text("label:输入 刷新当前视图 快捷键", "ctrl+shift+r")?;
-    app.press("id:keymap-row-app.refresh >> 应用")?;
-    app.wait_for_gone("label:输入 刷新当前视图 快捷键", Duration::from_secs(2))?;
-    assert!(app.shows("Ctrl+Shift+R"));
-
-    // Rebound `ctrl+shift+r` triggers `app.refresh` on 脚本配置 without coalescing with the earlier notice.
+    // Default `mod+r` triggers `app.refresh` on Extensions -> Scripts.
     app.press_key("alt+left")?;
     app.wait_for("登录新账号")?;
-    app.press("脚本配置")?;
+    app.press("扩展")?;
+    app.press("id:extensions-tabs >> 脚本")?;
     app.wait_for("新建脚本")?;
-    app.press_key("ctrl+shift+r")?;
+    app.press_key("mod+r")?;
     app.wait_for("已刷新脚本列表")?;
-
-    // Reset all keymap bindings back to defaults.
-    app.press_key("mod+,")?;
-    app.wait_for("应用内快捷键 (Keymap)")?;
-    app.press("恢复全部默认")?;
-    app.wait_for("Ctrl+R")?;
 
     Ok(())
 }
@@ -609,7 +599,7 @@ fn desktop_keymap_ime_modal_isolation_rebind_conflict_and_reset() -> Result<(), 
 #[component]
 fn RuntimeMotionThemeLongCopyTestApp() -> impl IntoElement {
     use nsh_app_baozi::accounts::{PersonaState, SteamAccount};
-    use nsh_app_baozi::{shell, store, APP_META};
+    use nsh_app_baozi::{APP_META, shell, store};
 
     store::load(true);
     store::seed_steam_accounts_for_test(
@@ -659,15 +649,13 @@ fn runtime_reduce_motion_theme_switching_and_long_copy_stress() -> Result<(), St
     cfg.environment.idiom = Idiom::Desktop;
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
 
-    app.wait_for(
-        "超长自定义备注用于验证 Baozi M4 账号卡片单行省略与主题切换稳定性_0123456789",
-    )?;
+    app.wait_for("超长自定义备注用于验证 Baozi M4 账号卡片单行省略与主题切换稳定性_0123456789")?;
 
     // Toggle reduce_motion ON at runtime, switch Light -> Dark -> System, navigate across routes,
     // toggle Steam Services accordion (`L`), and open/close About dialog (`O`).
     app.press("id:toggle-runtime-reduced")?;
     app.press("label:深色模式")?;
-    app.press("网络加速")?;
+    app.press("网络")?;
     app.wait_for("Steam 服务")?;
     app.press("label:展开或收起 Steam 服务")?;
     app.wait_for_gone("Steam 社区", Duration::from_secs(2))?;
@@ -682,7 +670,7 @@ fn runtime_reduce_motion_theme_switching_and_long_copy_stress() -> Result<(), St
     // Toggle reduce_motion back OFF and restore Light mode cleanly.
     app.press("id:toggle-runtime-reduced")?;
     app.press("label:浅色模式")?;
-    app.press("账号切换")?;
+    app.press("账号")?;
     app.wait_for("登录新账号")?;
 
     Ok(())

@@ -68,7 +68,10 @@ fn is_valid_gm_xhr_origin(origin: &str, req_host: &str, config: &AcceleratorConf
         || config.match_host(&origin_host).is_some()
 }
 
-fn validate_gm_xhr_url(raw_url: &str, allow_private: bool) -> Result<url::Url, (StatusCode, String)> {
+fn validate_gm_xhr_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<url::Url, (StatusCode, String)> {
     let parsed = url::Url::parse(raw_url.trim())
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid GM_xhr URL: {e}")))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -101,7 +104,12 @@ fn validate_gm_xhr_url(raw_url: &str, allow_private: bool) -> Result<url::Url, (
     if !allow_private {
         let resolved: Vec<_> = (host, port)
             .to_socket_addrs()
-            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("DNS resolution failed: {e}")))?
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("DNS resolution failed: {e}"),
+                )
+            })?
             .collect();
         if resolved.is_empty() {
             return Err((
@@ -222,7 +230,8 @@ pub(super) async fn handle_gm_xhr_request(
 
     let url_check = xhr_req.url.clone();
     let allow_private = state.allow_private_proxy_targets;
-    let validated = tokio::task::spawn_blocking(move || validate_gm_xhr_url(&url_check, allow_private)).await;
+    let validated =
+        tokio::task::spawn_blocking(move || validate_gm_xhr_url(&url_check, allow_private)).await;
     match validated {
         Ok(Ok(_)) => {}
         Ok(Err((status, err))) => {

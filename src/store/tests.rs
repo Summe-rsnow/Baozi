@@ -35,7 +35,11 @@ fn merge_scripts_keeps_builtin_readonly_and_preserves_toggles_and_custom_scripts
         "built-in script source must stay read-only and synced to canonical preset"
     );
     assert!(!merged.iter().any(|s| s.id == "builtin-steamdb-links"));
-    assert!(merged.iter().any(|s| s.id == "custom-test-1" && !s.built_in));
+    assert!(
+        merged
+            .iter()
+            .any(|s| s.id == "custom-test-1" && !s.built_in)
+    );
 }
 
 #[test]
@@ -126,7 +130,8 @@ fn dpapi_protects_and_unprotects_steam_session_cookies() {
 }
 
 #[test]
-fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -> Result<(), String> {
+fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -> Result<(), String>
+{
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use nsh_base::button as base_button;
@@ -160,9 +165,11 @@ fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -
                 base_button()
                     .accessibility_label("bump-counters")
                     .on_press(|| {
-                        let mut stats = ProxyStats::default();
-                        stats.requests_total = 42;
-                        stats.running = false;
+                        let stats = ProxyStats {
+                            requests_total: 42,
+                            running: false,
+                            ..Default::default()
+                        };
                         proxy_stats_sig().set(ProxyStatsState(stats));
                         poll_proxy_snapshot();
                     })
@@ -201,7 +208,7 @@ fn poll_proxy_snapshot_does_not_retrigger_tray_effect_when_running_unchanged() -
 #[test]
 fn baozi_keymap_registry_defaults_reject_f11_detect_conflicts_and_roundtrip_json() {
     use bento::keymap::{
-        actions as keymap_actions, KeymapRebindError, PersistedKeymap, ShortcutValidationError,
+        KeymapRebindError, PersistedKeymap, ShortcutValidationError, actions as keymap_actions,
     };
     use nsh_core::platform::Os;
 

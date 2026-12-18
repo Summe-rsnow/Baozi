@@ -2,30 +2,35 @@
 //! - 统一开放式页面头：图标 + 标题/简介 + 全局注入开关 + 新建脚本 + 导入脚本
 //! - 轻量搜索栏 + 单一平铺分组卡片，彻底移除冗余标签云与多层嵌套卡片
 
-use bento::motion::{effective_duration_for, MotionToken};
+use bento::motion::{MotionToken, effective_duration_for};
 use nsh_core::prelude::*;
 
 use crate::store;
 use crate::ui::{
-    action_with_icon, action_with_icon_ref, card, destructive_menu_item, divider, empty_state,
-    icon_action, icons, more_menu_trigger, page_banner, search_input, styled_menu, surface_color,
-    text_color_role, toggle_switch, ButtonKind, IconKind, SurfaceRole, TextRole,
+    ButtonKind, IconKind, SurfaceRole, TextRole, action_with_icon, action_with_icon_ref, card,
+    destructive_menu_item, divider, empty_state, icon_action, icons, more_menu_trigger,
+    page_banner, search_input, styled_menu, surface_color, text_color_role, toggle_switch,
 };
 
 pub fn scripts_view() -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .px_6()
-        .py_5()
         .gap_4()
-        .child(header_banner())
-        .child(toolbar())
         .child(
-            scroll().flex_1().min_h(px(0.0)).child(
+            view()
+                .px_6()
+                .pt_4()
+                .gap_4()
+                .child(header_banner())
+                .child(toolbar()),
+        )
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
                 view()
                     .w_full()
-                    .pb_4()
+                    .px_6()
+                    .pb_5()
                     .child(when(
                         move || store::filtered_scripts().is_empty(),
                         || {
@@ -98,15 +103,13 @@ fn toolbar() -> impl IntoElement {
         .items_center()
         .justify_between()
         .gap_3()
-        .child(
-            view().w(px(280.0)).child(search_input(
-                store::scripts_query,
-                "搜索脚本名称、作者或匹配域名…",
-                "搜索 Steam 脚本",
-                store::set_scripts_query,
-                || store::set_scripts_query(""),
-            )),
-        )
+        .child(view().w(px(280.0)).child(search_input(
+            store::scripts_query,
+            "搜索脚本名称、作者或匹配域名…",
+            "搜索 Steam 脚本",
+            store::set_scripts_query,
+            || store::set_scripts_query(""),
+        )))
         .child(
             text(move || {
                 format!(

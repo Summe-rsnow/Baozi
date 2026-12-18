@@ -65,7 +65,10 @@ impl CertificateAuthority {
 
         let generated = Self::generate_new()?;
         let cert_pem = pem::encode(&pem::Pem::new("CERTIFICATE", generated.ca_cert_der.clone()));
-        let key_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", generated.ca_pkcs8_der.clone()));
+        let key_pem = pem::encode(&pem::Pem::new(
+            "PRIVATE KEY",
+            generated.ca_pkcs8_der.clone(),
+        ));
 
         fs::write(&cert_path, cert_pem)
             .map_err(|e| format!("Failed to write Root CA cert {}: {e}", cert_path.display()))?;
@@ -82,20 +85,17 @@ impl CertificateAuthority {
         let key_raw = fs::read_to_string(key_path)
             .map_err(|e| format!("Failed to read CA key {}: {e}", key_path.display()))?;
 
-        let cert_pem = pem::parse(&cert_raw)
-            .map_err(|e| format!("Failed to parse CA cert PEM: {e}"))?;
-        let key_pem = pem::parse(&key_raw)
-            .map_err(|e| format!("Failed to parse CA key PEM: {e}"))?;
+        let cert_pem =
+            pem::parse(&cert_raw).map_err(|e| format!("Failed to parse CA cert PEM: {e}"))?;
+        let key_pem =
+            pem::parse(&key_raw).map_err(|e| format!("Failed to parse CA key PEM: {e}"))?;
 
         let ca_cert_der = cert_pem.into_contents();
         let ca_pkcs8_der = key_pem.into_contents();
         let rng = SystemRandom::new();
-        let ca_key_pair = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &ca_pkcs8_der,
-            &rng,
-        )
-        .map_err(|e| format!("Invalid Root CA ECDSA P-256 PKCS#8 private key: {e}"))?;
+        let ca_key_pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &ca_pkcs8_der, &rng)
+                .map_err(|e| format!("Invalid Root CA ECDSA P-256 PKCS#8 private key: {e}"))?;
 
         let ca_ski = compute_ski(ca_key_pair.public_key().as_ref());
         let thumbprint = sha1_thumbprint_hex(&ca_cert_der);
@@ -119,12 +119,9 @@ impl CertificateAuthority {
         let pkcs8_doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
             .map_err(|e| format!("Failed to generate Root CA ECDSA P-256 keypair: {e}"))?;
         let ca_pkcs8_der = pkcs8_doc.as_ref().to_vec();
-        let ca_key_pair = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &ca_pkcs8_der,
-            &rng,
-        )
-        .map_err(|e| format!("Failed to load generated Root CA keypair: {e}"))?;
+        let ca_key_pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &ca_pkcs8_der, &rng)
+                .map_err(|e| format!("Failed to load generated Root CA keypair: {e}"))?;
 
         let pub_bytes = ca_key_pair.public_key().as_ref();
         let ca_ski = compute_ski(pub_bytes);
@@ -196,12 +193,9 @@ impl CertificateAuthority {
         let pkcs8_doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.rng)
             .map_err(|e| format!("Failed to generate leaf ECDSA keypair: {e}"))?;
         let leaf_pkcs8 = pkcs8_doc.as_ref().to_vec();
-        let leaf_kp = EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_ASN1_SIGNING,
-            &leaf_pkcs8,
-            &self.rng,
-        )
-        .map_err(|e| format!("Failed to parse generated leaf keypair: {e}"))?;
+        let leaf_kp =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &leaf_pkcs8, &self.rng)
+                .map_err(|e| format!("Failed to parse generated leaf keypair: {e}"))?;
 
         let leaf_pub = leaf_kp.public_key().as_ref();
         let leaf_ski = compute_ski(leaf_pub);
@@ -245,6 +239,7 @@ impl CertificateAuthority {
         );
         let leaf_cert_der = sign_x509_certificate(&tbs_der, &self.ca_key_pair, &self.rng)?;
 
+        #[allow(deprecated)]
         let signing_key = rustls::crypto::ring::default_provider()
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_pkcs8)))

@@ -212,12 +212,11 @@ async fn forward_plain_http(
         );
     };
     let port = req.uri().port_u16().unwrap_or(80);
-    let addrs = match resolve_public_socket_addrs(&host, port, state.allow_private_proxy_targets)
-        .await
-    {
-        Ok(a) => a,
-        Err((status, msg)) => return plain_error_response(status, &msg),
-    };
+    let addrs =
+        match resolve_public_socket_addrs(&host, port, state.allow_private_proxy_targets).await {
+            Ok(a) => a,
+            Err((status, msg)) => return plain_error_response(status, &msg),
+        };
 
     let mut connected = None;
     for addr in addrs.into_iter().take(4) {

@@ -154,7 +154,12 @@ impl CardFarmer {
     }
 
     /// Syncs settings, Steam path, and DoH URL into the farmer engine (including live manual AppIDs).
-    pub fn sync_config(&self, settings: FarmingSettings, steam_dir: Option<PathBuf>, doh_url: String) {
+    pub fn sync_config(
+        &self,
+        settings: FarmingSettings,
+        steam_dir: Option<PathBuf>,
+        doh_url: String,
+    ) {
         let manual_ids = settings.manual_app_ids.clone();
         let blacklist = settings.blacklist_app_ids.clone();
         *lock_or_recover(&self.inner.settings, "settings") = settings;
@@ -162,12 +167,8 @@ impl CardFarmer {
         *lock_or_recover(&self.inner.doh_url, "doh_url") = doh_url;
 
         let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
-        let scanned_only: Vec<BadgeGame> = snap
-            .games
-            .iter()
-            .filter(|g| !g.manual)
-            .cloned()
-            .collect();
+        let scanned_only: Vec<BadgeGame> =
+            snap.games.iter().filter(|g| !g.manual).cloned().collect();
         snap.games = merge_scanned_and_manual_games(scanned_only, &manual_ids);
         snap.total_cards_remaining = count_eligible_remaining_cards(&snap.games, &blacklist);
     }
@@ -200,10 +201,8 @@ impl CardFarmer {
 
         match result {
             Ok(scan) => {
-                let merged = merge_scanned_and_manual_games(
-                    scan.games.clone(),
-                    &settings.manual_app_ids,
-                );
+                let merged =
+                    merge_scanned_and_manual_games(scan.games.clone(), &settings.manual_app_ids);
                 let total_cards =
                     count_eligible_remaining_cards(&merged, &settings.blacklist_app_ids);
                 let count_games = scan
@@ -309,7 +308,10 @@ impl CardFarmer {
         let has_session = settings.session.is_configured();
 
         if !has_session && !has_manual && current_games.is_empty() {
-            return Err("暂无待挂卡游戏：请先添加游戏 AppID，或在开启加速后打开 Steam 自动同步队列".to_string());
+            return Err(
+                "暂无待挂卡游戏：请先添加游戏 AppID，或在开启加速后打开 Steam 自动同步队列"
+                    .to_string(),
+            );
         }
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -388,18 +390,17 @@ impl CardFarmer {
         snap.next_check_secs = None;
     }
 
-    fn run_farming_loop(
-        &self,
-        stop_flag: Arc<AtomicBool>,
-        finished: Arc<(Mutex<bool>, Condvar)>,
-    ) {
+    fn run_farming_loop(&self, stop_flag: Arc<AtomicBool>, finished: Arc<(Mutex<bool>, Condvar)>) {
         let session_started_at = Instant::now();
         let mut finish_reason = FarmingFinishReason::StoppedByUser;
         let mut notified_smart_single = false;
         let mut consecutive_steam_missing: u8 = 0;
         let mut last_steam_probe = Instant::now() - Duration::from_secs(30);
 
-        self.push_log("info", "原生自动挂卡已启动（直连本地 Steam 客户端，零 ASF 依赖）");
+        self.push_log(
+            "info",
+            "原生自动挂卡已启动（直连本地 Steam 客户端，零 ASF 依赖）",
+        );
 
         // Initialize shared session tracking so both periodic and manual badge scans
         // update drop counts atomically without double-counting or false drops.
@@ -413,7 +414,9 @@ impl CardFarmer {
             for g in &snap.games {
                 tracking.game_names.insert(g.app_id, g.name.clone());
                 if !g.manual {
-                    tracking.prev_cards_by_app.insert(g.app_id, g.cards_remaining);
+                    tracking
+                        .prev_cards_by_app
+                        .insert(g.app_id, g.cards_remaining);
                 }
             }
         }
@@ -495,7 +498,10 @@ impl CardFarmer {
                 if !stopped.is_empty() {
                     self.push_log("info", "已停止全部挂卡进程");
                 }
-                self.push_log("info", "队列中已无剩余可掉落卡片的游戏，自动挂卡已完成并停止");
+                self.push_log(
+                    "info",
+                    "队列中已无剩余可掉落卡片的游戏，自动挂卡已完成并停止",
+                );
                 finish_reason = FarmingFinishReason::AllCompleted;
                 break;
             }

@@ -9,25 +9,23 @@
 //! - `register_quit_cleanup` for deterministic Hosts/SystemProxy restoration and idler worker shutdown
 
 use bento::keymap::{actions as keymap_actions, bind_desktop_keymap};
-use bento::motion::{is_reduced_motion, NAVIGATION_MS, NAVIGATION_SHIFT_PT};
+use bento::motion::{NAVIGATION_MS, NAVIGATION_SHIFT_PT, is_reduced_motion};
 use bento::shell::{
-    autostart_tray_item, bind_close_handler, close_behavior_submenu, confirm_close_dialog,
-    register_quit_cleanup, remember_window_placement, restore_and_focus_window,
-    title_bar_brand_clickable, title_bar_right_with_theme, title_bar_shell,
-    toggle_window_fullscreen,
+    autostart_tray_item, bind_aux_navigation, bind_close_handler, close_behavior_submenu,
+    confirm_close_dialog, register_quit_cleanup, remember_window_placement,
+    restore_and_focus_window, title_bar_brand_clickable, title_bar_right_with_theme,
+    title_bar_shell, toggle_window_fullscreen,
 };
 use nsh_base::theme;
 use nsh_core::desktop::MenuRole;
-use nsh_core::element::desktop::{current_window, set_tray, tray, MenuItem};
+use nsh_core::element::desktop::{MenuItem, current_window, set_tray, tray};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::accelerator::ProxyMode;
 use crate::dialogs;
-use crate::store::{self, Route};
-use crate::ui::{
-    color, icons, nav_rail_item, status_badge, surface_color, SurfaceRole, ValueTone,
-};
+use crate::store::{self, ExtensionsTab, Route};
+use crate::ui::{SurfaceRole, ValueTone, color, icons, nav_rail_item, status_badge, surface_color};
 use crate::views;
 
 /// Root desktop screen of Baozi.
@@ -129,7 +127,8 @@ pub fn screen() -> impl IntoElement {
                     }),
                     MenuItem::new("切换至自动挂卡").on_select(move || {
                         restore_and_focus_window(&farming_win);
-                        store::set_route(Route::Farming);
+                        store::set_extensions_tab(ExtensionsTab::Farming);
+                        store::set_route(Route::Extensions);
                     }),
                     MenuItem::separator(),
                     autostart_tray_item(),
@@ -203,7 +202,7 @@ fn title_bar() -> impl IntoElement {
 
     let right = title_bar_right_with_theme(view(), store::theme_mode, store::set_theme_mode);
 
-    title_bar_shell(44.0, left, center, right).bg(move || theme().sidebar)
+    title_bar_shell(48.0, left, center, right).bg(move || theme().sidebar)
 }
 
 fn nav_rail() -> impl IntoElement {
@@ -224,27 +223,38 @@ fn nav_rail() -> impl IntoElement {
                 .child(nav_rail_item(
                     move || store::active_route() == Route::Accounts,
                     icons::USERS,
-                    "账号切换",
+                    "账号",
                     || store::set_route(Route::Accounts),
                 ))
                 .child(nav_rail_item(
                     move || store::active_route() == Route::Accelerator,
                     icons::ZAP,
-                    "网络加速",
+                    "网络",
                     || store::set_route(Route::Accelerator),
                 ))
-                .child(nav_rail_item(
-                    move || store::active_route() == Route::Scripts,
-                    icons::FILE_CODE,
-                    "脚本配置",
-                    || store::set_route(Route::Scripts),
-                ))
-                .child(nav_rail_item(
-                    move || store::active_route() == Route::Farming,
-                    icons::BOT,
-                    "自动挂卡",
-                    || store::set_route(Route::Farming),
-                )),
+                .child(
+                    view()
+                        .w_full()
+                        .relative()
+                        .child(nav_rail_item(
+                            move || store::active_route() == Route::Extensions,
+                            icons::LAYERS,
+                            "扩展",
+                            || store::set_route(Route::Extensions),
+                        ))
+                        .child(when(
+                            move || store::farming_snapshot().running,
+                            || {
+                                view()
+                                    .absolute()
+                                    .top(px(6.0))
+                                    .right(px(8.0))
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .bg(move || ValueTone::Ok.color())
+                            },
+                        )),
+                ),
         )
         .child(nav_rail_item(
             move || store::active_route() == Route::Settings,
@@ -277,30 +287,32 @@ fn workspace() -> impl IntoElement {
         }
     });
 
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
-        .bind_opacity(&nav_opacity)
-        .bind_translate_y(&nav_y)
-        .child(when(
-            move || store::active_route() == Route::Accelerator,
-            views::accelerator_view,
-        ))
-        .child(when(
-            move || store::active_route() == Route::Scripts,
-            views::scripts_view,
-        ))
-        .child(when(
-            move || store::active_route() == Route::Accounts,
-            views::accounts_view,
-        ))
-        .child(when(
-            move || store::active_route() == Route::Farming,
-            views::farming_view,
-        ))
-        .child(when(
-            move || store::active_route() == Route::Settings,
-            views::settings_view,
-        ))
+    bind_aux_navigation(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .bind_opacity(&nav_opacity)
+            .bind_translate_y(&nav_y)
+            .child(when(
+                move || store::active_route() == Route::Accelerator,
+                views::accelerator_view,
+            ))
+            .child(when(
+                move || store::active_route() == Route::Accounts,
+                views::accounts_view,
+            ))
+            .child(when(
+                move || store::active_route() == Route::Extensions,
+                views::extensions_view,
+            ))
+            .child(when(
+                move || store::active_route() == Route::Settings,
+                views::settings_view,
+            )),
+        || {
+            let _ = store::navigate_back();
+        },
+        || {},
+    )
 }

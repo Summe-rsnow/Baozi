@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bento::motion::{
-    effective_duration_for, effective_scale, is_reduced_motion, trigger_layout_animation,
-    MotionToken, PRESS_SCALE, SWAP_MS,
+    MotionToken, PRESS_SCALE, SWAP_MS, effective_duration_for, effective_scale, is_reduced_motion,
+    trigger_layout_animation,
 };
 use nsh_base::{button as base_button, theme};
 use nsh_core::element::{ClaimRequest, ResponderEvent, TouchClaim};
@@ -19,11 +19,11 @@ use nsh_core::prelude::*;
 use crate::accounts::{PersonaState, SteamAccount};
 use crate::store::{self, Route};
 use crate::ui::{
+    BorderRole, ButtonKind, ControlRole, RadiusTier, SurfaceRole, TextRole, ValueTone,
     action_with_icon, border_color, card, control_color, destructive_menu_item, empty_state,
     focus_ring, hint_tooltip, icons, more_menu_trigger, page_banner, radius_tier, search_input,
     status_badge, styled_menu, styled_menu_item, styled_menu_separator, surface_color,
-    text_color_role, BorderRole, ButtonKind, ControlRole, RadiusTier, SurfaceRole, TextRole,
-    ValueTone,
+    text_color_role,
 };
 
 use super::format_login_timestamp;
@@ -32,11 +32,15 @@ pub fn accounts_view() -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .px_6()
-        .py_5()
         .gap_4()
-        .child(header_banner())
-        .child(toolbar())
+        .child(
+            view()
+                .px_6()
+                .pt_5()
+                .gap_4()
+                .child(header_banner())
+                .child(toolbar()),
+        )
         .child(view().flex_1().min_h(px(0.0)).child(accounts_grid_panel()))
 }
 
@@ -62,7 +66,10 @@ fn header_banner() -> impl IntoElement {
         .child(
             styled_menu()
                 .trigger(more_menu_trigger("更多账号操作"))
-                .child(styled_menu_item("打开 Steam 目录", store::open_steam_directory))
+                .child(styled_menu_item(
+                    "打开 Steam 目录",
+                    store::open_steam_directory,
+                ))
                 .child(styled_menu_item("自定义 Steam 路径…", || {
                     store::set_route(Route::Settings)
                 })),
@@ -156,7 +163,11 @@ fn find_drop_target(
         let right = b.origin.x.0 + b.size.width.0 + margin;
         let bottom = b.origin.y.0 + b.size.height.0 + margin;
         if ptr_x >= left && ptr_x <= right && ptr_y >= top && ptr_y <= bottom {
-            return if id == dragged_id { None } else { Some(id.clone()) };
+            return if id == dragged_id {
+                None
+            } else {
+                Some(id.clone())
+            };
         }
     }
 
@@ -184,11 +195,16 @@ fn accounts_grid_panel() -> impl IntoElement {
         Rc::new(RefCell::new(HashMap::new()));
     let drag_active = signal(Option::<ActiveCardDrag>::None);
     let drop_target = signal(Option::<String>::None);
+    let (card_w, on_grid_layout) = bento::responsive::responsive_card_width_state(
+        bento::responsive::CardGridSpec::portrait_tile(),
+        800.0,
+    );
 
-    scroll().flex_1().min_h(px(0.0)).child(
+    scroll().flex_1().w_full().min_h(px(0.0)).child(
         view()
             .w_full()
-            .pb_4()
+            .px_6()
+            .pb_5()
             .child(when(
                 move || store::filtered_steam_accounts().is_empty(),
                 || {
@@ -202,8 +218,10 @@ fn accounts_grid_panel() -> impl IntoElement {
                 move || !store::filtered_steam_accounts().is_empty(),
                 move || {
                     let frames_for_grid = Rc::clone(&card_frames);
+                    let on_layout = on_grid_layout.clone();
                     view()
                         .w_full()
+                        .on_layout(move |b: &Bounds<Points>| on_layout(b))
                         .flex_row()
                         .flex_wrap()
                         .gap_3()
@@ -213,6 +231,7 @@ fn accounts_grid_panel() -> impl IntoElement {
                             move |acc_sig, _| {
                                 account_portrait_card(
                                     acc_sig,
+                                    card_w,
                                     Rc::clone(&frames_for_grid),
                                     drag_active,
                                     drop_target,
@@ -226,6 +245,7 @@ fn accounts_grid_panel() -> impl IntoElement {
 
 fn account_portrait_card(
     acc_sig: ReadSignal<SteamAccount>,
+    card_w: Signal<f32>,
     card_frames: Rc<RefCell<HashMap<String, Bounds<Points>>>>,
     drag_active: Signal<Option<ActiveCardDrag>>,
     drop_target: Signal<Option<String>>,
@@ -251,7 +271,7 @@ fn account_portrait_card(
     let id_last_login_badge = card_id.clone();
 
     card()
-        .w(px(166.0))
+        .w(move || px(card_w.get()))
         .p_2p5()
         .gap_2()
         .z_index(move || {
@@ -315,7 +335,9 @@ fn account_portrait_card(
         .transition_colors()
         .duration(move || effective_duration_for(MotionToken::Hover))
         .on_layout(move |bounds: &Bounds<Points>| {
-            frames_layout.borrow_mut().insert(id_layout.clone(), *bounds);
+            frames_layout
+                .borrow_mut()
+                .insert(id_layout.clone(), *bounds);
         })
         .claim_touches(TouchClaim::on_move().capture().ask(|req: &ClaimRequest| {
             let dist = req
@@ -545,9 +567,10 @@ fn account_portrait_card(
                             )
                         }))
                         .child(styled_menu_separator())
-                        .child(styled_menu_item("编辑备注与启动参数…", move || {
-                            store::open_account_editor(acc_sig.get_untracked())
-                        }))
+                        .child(styled_menu_item(
+                            "编辑备注与启动参数…",
+                            move || store::open_account_editor(acc_sig.get_untracked()),
+                        ))
                         .child(styled_menu_separator())
                         .child(destructive_menu_item("移除登录记录…", move || {
                             store::request_remove_account(acc_sig.get_untracked())

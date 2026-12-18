@@ -5,8 +5,8 @@ use nsh_core::prelude::*;
 use crate::accounts::PersonaState;
 use crate::store;
 use crate::ui::{
-    action, confirm_dialog, filter_chip, modal_dialog, mono_font, text_color_role, text_field,
-    ButtonKind, TextRole,
+    ButtonKind, TextRole, action, confirm_dialog, filter_chip, modal_dialog, mono_font,
+    text_color_role, text_field,
 };
 
 use super::field_label;
@@ -65,19 +65,15 @@ pub fn account_editor_overlay() -> impl IntoElement {
                         view()
                             .gap_1()
                             .child(field_label("默认登录后在线状态"))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .gap_1p5()
-                                    .children(PersonaState::all().iter().copied().map(move |st| {
-                                        filter_chip(
-                                            move || state_sig.get() == st,
-                                            st.label_zh(),
-                                            move || state_sig.set(st),
-                                        )
-                                    })),
-                            ),
+                            .child(view().flex_row().flex_wrap().gap_1p5().children(
+                                PersonaState::all().iter().copied().map(move |st| {
+                                    filter_chip(
+                                        move || state_sig.get() == st,
+                                        st.label_zh(),
+                                        move || state_sig.set(st),
+                                    )
+                                }),
+                            )),
                     )
                     .child(
                         view()

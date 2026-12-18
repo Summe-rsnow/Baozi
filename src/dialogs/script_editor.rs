@@ -4,9 +4,9 @@ use nsh_core::prelude::*;
 
 use crate::store::{self, ScriptEditorTarget};
 use crate::ui::{
-    action, action_sm, border_color, color, confirm_dialog, modal_dialog, mono_font, radius_tier,
-    status_badge, surface_color, text_color_role, text_field, textarea, BorderRole, ButtonKind,
-    RadiusTier, SurfaceRole, TextRole, ValueTone,
+    BorderRole, ButtonKind, RadiusTier, SurfaceRole, TextRole, ValueTone, action, action_sm,
+    border_color, color, confirm_dialog, modal_dialog, mono_font, radius_tier, status_badge,
+    surface_color, text_color_role, text_field, textarea,
 };
 
 use super::field_label;
@@ -120,7 +120,7 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                             .child(status_badge("只读预览", ValueTone::Info)),
                     )
                     .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
-                        let _ = set_clipboard_text(source_for_copy.clone());
+                        drop(set_clipboard_text(source_for_copy.clone()));
                         store::notices().notify_ok("已复制内置脚本源码");
                     })),
             )
@@ -241,10 +241,14 @@ fn script_editable_content(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || text_color_role(TextRole::Primary)),
                     )
-                    .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
-                        let _ = set_clipboard_text(source_sig.get_untracked());
-                        store::notices().notify_ok("已复制脚本源码");
-                    })),
+                    .child(action_sm(
+                        ButtonKind::Secondary,
+                        "复制源码",
+                        move || {
+                            drop(set_clipboard_text(source_sig.get_untracked()));
+                            store::notices().notify_ok("已复制脚本源码");
+                        },
+                    )),
             )
             .child(
                 text(hint)
@@ -296,18 +300,22 @@ fn script_editable_content(
                         "取消",
                         store::close_script_editor,
                     ))
-                    .child(action(ButtonKind::Primary, "解析并保存脚本", move || {
-                        let custom_name = name_sig.get_untracked();
-                        match store::save_script_from_source_with_name(
-                            &source_sig.get_untracked(),
-                            Some(custom_name.as_str()),
-                            existing_id.clone(),
-                            false,
-                        ) {
-                            Ok(()) => store::close_script_editor(),
-                            Err(err) => error_sig.set(Some(err)),
-                        }
-                    })),
+                    .child(action(
+                        ButtonKind::Primary,
+                        "解析并保存脚本",
+                        move || {
+                            let custom_name = name_sig.get_untracked();
+                            match store::save_script_from_source_with_name(
+                                &source_sig.get_untracked(),
+                                Some(custom_name.as_str()),
+                                existing_id.clone(),
+                                false,
+                            ) {
+                                Ok(()) => store::close_script_editor(),
+                                Err(err) => error_sig.set(Some(err)),
+                            }
+                        },
+                    )),
             ),
     )
 }

@@ -61,9 +61,9 @@ pub fn open_import_script_dialog() {
 }
 
 pub fn open_preview_script_dialog(script: UserScript) {
-    script_editor_sig().set(ScriptEditorState(Some(ScriptEditorTarget::Preview(Box::new(
-        script,
-    )))));
+    script_editor_sig().set(ScriptEditorState(Some(ScriptEditorTarget::Preview(
+        Box::new(script),
+    ))));
 }
 
 pub fn open_edit_script_dialog(script: UserScript) {

@@ -25,8 +25,8 @@ use super::state::{
 pub use accel::{
     cleanup_stale_hosts_manual, install_root_ca, open_cert_directory, refresh_cert_status,
     restore_hosts_permissions_manual, set_all_steam_groups_enabled, set_proxy_mode,
-    start_accelerator, stop_accelerator, toggle_accelerator, toggle_steam_group,
-    uninstall_root_ca, update_accel_advanced_settings,
+    start_accelerator, stop_accelerator, toggle_accelerator, toggle_steam_group, uninstall_root_ca,
+    update_accel_advanced_settings,
 };
 pub use accounts::{
     login_new_steam_account, open_steam_directory, refresh_steam_accounts, remove_steam_account,
@@ -155,17 +155,19 @@ pub fn refresh_current_view() {
                 notices().notify_info("已刷新网络加速与证书状态");
             }
         }
-        Route::Scripts => {
-            notices().notify_info("已刷新脚本列表");
-        }
-        Route::Farming => {
-            if test_mode {
-                poll_farming_snapshot();
-                notices().notify_info("已刷新挂卡队列");
-            } else {
-                scan_farming_badges();
+        Route::Extensions => match super::getters::extensions_tab_untracked() {
+            super::state::ExtensionsTab::Scripts => {
+                notices().notify_info("已刷新脚本列表");
             }
-        }
+            super::state::ExtensionsTab::Farming => {
+                if test_mode {
+                    poll_farming_snapshot();
+                    notices().notify_info("已刷新挂卡队列");
+                } else {
+                    scan_farming_badges();
+                }
+            }
+        },
         Route::Settings => {
             if !test_mode {
                 refresh_cert_status();

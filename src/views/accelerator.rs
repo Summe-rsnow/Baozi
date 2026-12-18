@@ -4,8 +4,8 @@
 //! - 单一可折叠「Steam 服务」卡片，6 个默认加速项采用极简勾选列表，无冗余代理日志与复杂规则编辑
 
 use bento::motion::{
-    effective_duration_for, effective_scale, trigger_layout_animation, MotionToken,
-    PRESS_ICON_SCALE,
+    MotionToken, PRESS_ICON_SCALE, effective_duration_for, effective_scale,
+    trigger_layout_animation,
 };
 use nsh_base::{button as base_button, theme};
 use nsh_core::prelude::*;
@@ -13,16 +13,17 @@ use nsh_core::prelude::*;
 use crate::accelerator::{CertStatus, ProxyMode, SteamGroupId};
 use crate::store::{self, Route};
 use crate::ui::{
+    ButtonKind, ControlDensity, ControlRole, RadiusTier, SurfaceRole, TextRole, ValueTone,
     action_busy_with_icon, action_sm, card, checkbox, control_color, divider, focus_ring, icons,
     inline_notice_bar, menu_button_trigger, page_banner, radius_tier, status_badge, styled_menu,
     styled_menu_item, styled_menu_item_checked, styled_menu_separator, surface_color,
-    text_color_role, ButtonKind, ControlDensity, ControlRole, RadiusTier, SurfaceRole, TextRole,
-    ValueTone,
+    text_color_role,
 };
 
 pub fn accelerator_view() -> impl IntoElement {
-    let prev_cert_installed =
-        stored(untracked(|| matches!(store::cert_status(), CertStatus::Installed { .. })));
+    let prev_cert_installed = stored(untracked(|| {
+        matches!(store::cert_status(), CertStatus::Installed { .. })
+    }));
     effect(move || {
         let installed = matches!(store::cert_status(), CertStatus::Installed { .. });
         if prev_cert_installed.replace(installed) != installed {
@@ -33,16 +34,19 @@ pub fn accelerator_view() -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .px_6()
-        .py_5()
         .gap_4()
-        .child(header_banner())
+        .child(view().px_6().pt_5().child(header_banner()))
         .child(when(
             move || !matches!(store::cert_status(), CertStatus::Installed { .. }),
-            cert_inline_notice,
+            || view().px_6().child(cert_inline_notice()),
         ))
         .child(status_strip())
-        .child(view().flex_1().min_h(px(0.0)).child(services_accordion_panel()))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(services_accordion_panel()),
+        )
 }
 
 fn header_banner() -> impl IntoElement {
@@ -97,7 +101,10 @@ fn header_banner() -> impl IntoElement {
                     || store::set_proxy_mode(ProxyMode::SystemProxy),
                 ))
                 .child(styled_menu_separator())
-                .child(styled_menu_item("安装 / 更新根证书", store::install_root_ca))
+                .child(styled_menu_item(
+                    "安装 / 更新根证书",
+                    store::install_root_ca,
+                ))
                 .child(styled_menu_item("卸载根证书", store::uninstall_root_ca))
                 .child(styled_menu_item("打开证书目录", store::open_cert_directory))
                 .child(styled_menu_separator())
@@ -180,8 +187,8 @@ fn status_strip() -> impl IntoElement {
 fn services_accordion_panel() -> impl IntoElement {
     let steam_expanded = signal(true);
 
-    scroll().flex_1().min_h(px(0.0)).child(
-        view().w_full().pb_4().child(
+    scroll().flex_1().w_full().min_h(px(0.0)).child(
+        view().w_full().px_6().pb_5().child(
             card()
                 .w_full()
                 .overflow_hidden()
@@ -189,22 +196,14 @@ fn services_accordion_panel() -> impl IntoElement {
                 .child(when(
                     move || steam_expanded.get(),
                     || {
-                        view()
-                            .w_full()
-                            .child(divider())
-                            .child(
-                                view()
-                                    .w_full()
-                                    .py_1p5()
-                                    .px_2()
-                                    .gap(px(2.0))
-                                    .children(
-                                        SteamGroupId::all()
-                                            .iter()
-                                            .copied()
-                                            .map(steam_group_row),
-                                    ),
-                            )
+                        view().w_full().child(divider()).child(
+                            view()
+                                .w_full()
+                                .py_1p5()
+                                .px_2()
+                                .gap(px(2.0))
+                                .children(SteamGroupId::all().iter().copied().map(steam_group_row)),
+                        )
                     },
                 )),
         ),
@@ -333,15 +332,11 @@ fn steam_group_row(group: SteamGroupId) -> impl IntoElement {
             None,
             move |next| store::toggle_steam_group(group, next),
         ))
-        .child(
-            text(label)
-                .text_sm()
-                .text_color(move || {
-                    if store::is_steam_group_enabled(group) {
-                        text_color_role(TextRole::Primary)
-                    } else {
-                        text_color_role(TextRole::Secondary)
-                    }
-                }),
-        )
+        .child(text(label).text_sm().text_color(move || {
+            if store::is_steam_group_enabled(group) {
+                text_color_role(TextRole::Primary)
+            } else {
+                text_color_role(TextRole::Secondary)
+            }
+        }))
 }

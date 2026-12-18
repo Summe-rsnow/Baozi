@@ -115,9 +115,7 @@ impl IdlerPool {
                     .workers
                     .get_mut(&app_id)
                     .is_some_and(RunningIdler::is_alive);
-            if !keep
-                && let Some(mut w) = self.workers.remove(&app_id)
-            {
+            if !keep && let Some(mut w) = self.workers.remove(&app_id) {
                 w.stop();
                 report.stopped.push(app_id);
             }
@@ -269,11 +267,8 @@ fn spawn_idler_worker(
     steam_dir: Option<&Path>,
     stop_flag: &AtomicBool,
 ) -> Result<RunningIdler, String> {
-    let work_dir = std::env::temp_dir().join(format!(
-        "baozi-idle-{}-{}",
-        std::process::id(),
-        app_id
-    ));
+    let work_dir =
+        std::env::temp_dir().join(format!("baozi-idle-{}-{}", std::process::id(), app_id));
     let _ = fs::create_dir_all(&work_dir);
     let _ = fs::write(work_dir.join("steam_appid.txt"), app_id.to_string());
 

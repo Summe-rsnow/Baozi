@@ -126,6 +126,7 @@ impl ProxyState {
         upstream_port_override: Option<u16>,
         root_store: RootCertStore,
     ) -> Result<Self, String> {
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
 
         let server_cfg = ServerConfig::builder_with_provider(Arc::clone(&provider))
@@ -227,11 +228,7 @@ fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
     let seg0 = v6.segments()[0];
     let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
     let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || is_unique_local
-        || is_link_local
+    v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_unique_local || is_link_local
 }
 
 /// Returns `true` if `host` is a local/private hostname or a disallowed SSRF IP literal.

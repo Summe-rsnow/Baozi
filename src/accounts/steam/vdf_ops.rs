@@ -85,8 +85,14 @@ pub fn load_accounts(
         .collect();
 
     accounts.sort_by(|a, b| {
-        let pos_a = order_pos.get(a.steam_id64.as_str()).copied().unwrap_or(usize::MAX);
-        let pos_b = order_pos.get(b.steam_id64.as_str()).copied().unwrap_or(usize::MAX);
+        let pos_a = order_pos
+            .get(a.steam_id64.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let pos_b = order_pos
+            .get(b.steam_id64.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
         pos_a
             .cmp(&pos_b)
             .then_with(|| b.most_recent.cmp(&a.most_recent))
@@ -129,7 +135,11 @@ pub fn update_loginusers_vdf(
             set_ci(fields, "MostRecent", VdfValue::Str("1".into()));
             set_ci(fields, "RememberPassword", VdfValue::Str("1".into()));
             set_ci(fields, "AllowAutoLogin", VdfValue::Str("1".into()));
-            set_ci(fields, "WantsOfflineMode", VdfValue::Str(offline_flag.into()));
+            set_ci(
+                fields,
+                "WantsOfflineMode",
+                VdfValue::Str(offline_flag.into()),
+            );
             set_ci(
                 fields,
                 "SkipOfflineModeWarning",

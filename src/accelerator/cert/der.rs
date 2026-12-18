@@ -6,7 +6,6 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::EcdsaKeyPair;
-use sha2::{Digest as Sha2Digest, Sha256};
 
 pub(super) fn sha1_thumbprint_hex(der: &[u8]) -> String {
     let d = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, der);
@@ -14,9 +13,9 @@ pub(super) fn sha1_thumbprint_hex(der: &[u8]) -> String {
 }
 
 pub(super) fn compute_ski(pub_key_bytes: &[u8]) -> [u8; 20] {
-    let hash = Sha256::digest(pub_key_bytes);
+    let hash = digest::digest(&digest::SHA256, pub_key_bytes);
     let mut ski = [0u8; 20];
-    ski.copy_from_slice(&hash[..20]);
+    ski.copy_from_slice(&hash.as_ref()[..20]);
     ski
 }
 

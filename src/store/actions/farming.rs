@@ -29,7 +29,9 @@ pub fn scan_farming_badges() {
     }
     if !farming_settings_sig().with_untracked(|s| s.0.session.is_configured()) {
         poll_steam_running_state();
-        notices().notify_info("开启加速后打开 Steam 即可自动同步待掉卡列表，或直接点「添加游戏」输入 AppID");
+        notices().notify_info(
+            "开启加速后打开 Steam 即可自动同步待掉卡列表，或直接点「添加游戏」输入 AppID",
+        );
         return;
     }
     sync_farmer_config();
@@ -52,8 +54,7 @@ pub fn scan_farming_badges() {
                     .iter()
                     .filter(|g| !blacklist.contains(&g.app_id))
                     .count();
-                let cards =
-                    crate::farming::count_eligible_remaining_cards(&scan.games, &blacklist);
+                let cards = crate::farming::count_eligible_remaining_cards(&scan.games, &blacklist);
                 notices().notify_ok(format!(
                     "扫描完成：发现 {} 款待掉卡游戏，共剩余 {} 张卡片",
                     eligible_games, cards

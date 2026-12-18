@@ -125,11 +125,18 @@ pub(crate) fn request_uninstall_cert(thumbprint: &str) -> Result<(), String> {
 
 pub(crate) fn request_restore_hosts_permissions() -> Result<(), String> {
     let hosts_path = hosts::system_hosts_path();
-    elevated_run_icacls("restore-hosts-acl", &[&hosts_path.to_string_lossy(), "/reset"])
+    elevated_run_icacls(
+        "restore-hosts-acl",
+        &[&hosts_path.to_string_lossy(), "/reset"],
+    )
 }
 
 #[cfg(target_os = "windows")]
-fn elevated_replace_hosts_file(action: &str, hosts_path: &Path, content: &str) -> Result<(), String> {
+fn elevated_replace_hosts_file(
+    action: &str,
+    hosts_path: &Path,
+    content: &str,
+) -> Result<(), String> {
     let staged_hosts = create_exclusive_temp_file(action, "hosts", content.as_bytes())
         .map_err(|e| format!("Failed to stage updated hosts content: {e}"))?;
 
@@ -414,7 +421,10 @@ mod tests {
         assert_eq!(parse_whoami_user_sid("invalid"), None);
 
         let ps_body = build_hosts_copy_script(staged, hosts, None);
-        assert!(ps_body.contains("John O''Brien"), "must escape apostrophes: {ps_body}");
+        assert!(
+            ps_body.contains("John O''Brien"),
+            "must escape apostrophes: {ps_body}"
+        );
         assert!(ps_body.contains("[System.IO.File]::Copy("));
         assert!(
             !ps_body.contains("/grant"),

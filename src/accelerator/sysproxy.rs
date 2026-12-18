@@ -14,11 +14,11 @@ const DEFAULT_PROXY_OVERRIDE: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<l
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{SystemProxySnapshot, DEFAULT_PROXY_OVERRIDE};
+    use super::{DEFAULT_PROXY_OVERRIDE, SystemProxySnapshot};
     use std::ffi::c_void;
     use std::ptr::null_mut;
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 
     const INTERNET_SETTINGS_KEY: &str =
         r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";

@@ -50,8 +50,7 @@ pub fn refresh_steam_accounts() {
                     if let Ok(bytes) = std::fs::read(&avatar_file)
                         && !bytes.is_empty()
                     {
-                        let src =
-                            crate::ui::png_data_uri(&bytes).size(size(px(184.0), px(184.0)));
+                        let src = crate::ui::png_data_uri(&bytes).size(size(px(184.0), px(184.0)));
                         avatars.insert(acc.steam_id64.clone(), src);
                     }
                 }

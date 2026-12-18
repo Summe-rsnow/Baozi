@@ -230,7 +230,9 @@ pub fn select_apps_to_idle(
             let mut under_two: Vec<&BadgeGame> = eligible
                 .iter()
                 .copied()
-                .filter(|g| !g.manual && g.cards_remaining > 0 && g.hours_played < REFUND_THRESHOLD_HOURS)
+                .filter(|g| {
+                    !g.manual && g.cards_remaining > 0 && g.hours_played < REFUND_THRESHOLD_HOURS
+                })
                 .collect();
 
             if !under_two.is_empty() {

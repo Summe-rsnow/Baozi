@@ -34,7 +34,7 @@ fn native(registry: &mut Registry) {
 fn app_root(test_mode: bool) -> impl IntoElement {
     store::load(test_mode);
 
-    bento::shell::desktop_window(APP_META.name, 920.0, 620.0, 44.0, || {
+    bento::shell::desktop_window(APP_META.name, 920.0, 620.0, 48.0, || {
         view()
             .flex_1()
             .bg(move || theme().background)

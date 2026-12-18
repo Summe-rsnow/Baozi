@@ -29,9 +29,7 @@ pub fn system_hosts_path() -> PathBuf {
 
 /// Returns `true` if `content` contains a managed `# Baozi-Start` hosts block.
 pub fn has_baozi_hosts_block(content: &str) -> bool {
-    content
-        .lines()
-        .any(|line| line.trim() == BAOZI_HOSTS_START)
+    content.lines().any(|line| line.trim() == BAOZI_HOSTS_START)
 }
 
 /// Pure function that idempotently inserts or replaces the managed `# Baozi-Start`..`# Baozi-End` block.
@@ -43,10 +41,7 @@ pub fn apply_hosts_block(original: &str, domains: &[String]) -> String {
     let mut valid_domains = Vec::new();
     for raw in domains {
         let d = raw.trim().to_ascii_lowercase();
-        if d.is_empty()
-            || d.contains('*')
-            || d.contains('#')
-            || d.chars().any(char::is_whitespace)
+        if d.is_empty() || d.contains('*') || d.contains('#') || d.chars().any(char::is_whitespace)
         {
             continue;
         }
@@ -134,7 +129,10 @@ pub fn write_system_hosts(domains: &[String]) -> Result<(), String> {
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             elevate::request_write_hosts(domains)
         }
-        Err(err) => Err(format!("Failed to write hosts file {}: {err}", path.display())),
+        Err(err) => Err(format!(
+            "Failed to write hosts file {}: {err}",
+            path.display()
+        )),
     }
 }
 
@@ -149,7 +147,7 @@ pub fn clear_system_hosts() -> Result<bool, String> {
             return Err(format!(
                 "Failed to read hosts file {}: {err}",
                 path.display()
-            ))
+            ));
         }
     };
 

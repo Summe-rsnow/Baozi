@@ -2,27 +2,32 @@
 //! - 仅在本地 Steam 客户端运行后允许启动挂卡，直连 `steamclient64.dll` IPC 模拟游戏运行
 //! - 挂卡策略统一归入「设置」页管理，本页专注队列展示、一键启停与运行日志
 
-use bento::motion::{effective_duration_for, MotionToken};
+use bento::motion::{MotionToken, effective_duration_for};
 use nsh_core::prelude::*;
 
 use crate::farming::BadgeGame;
 use crate::store::{self, FarmingSubTab, Route};
 use crate::ui::{
-    action_busy, action_sm, action_with_icon, action_with_icon_ref, border_color, card, color,
-    empty_state, icons, mono_font, more_menu_trigger, page_banner, radius_tier, section_header,
-    status_badge, styled_menu, styled_menu_item, surface_color, text_color_role, underline_tab,
-    underline_tab_bar, BorderRole, ButtonKind, RadiusTier, SurfaceRole, TextRole, ValueTone,
+    BorderRole, ButtonKind, RadiusTier, SurfaceRole, TextRole, ValueTone, action_busy, action_sm,
+    action_with_icon, action_with_icon_ref, border_color, card, color, empty_state, icons,
+    mono_font, more_menu_trigger, page_banner, radius_tier, section_header, status_badge,
+    styled_menu, styled_menu_item, surface_color, text_color_role, underline_tab,
+    underline_tab_bar,
 };
 
 pub fn farming_view() -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .px_6()
-        .py_5()
         .gap_4()
-        .child(header_banner())
-        .child(tab_strip())
+        .child(
+            view()
+                .px_6()
+                .pt_4()
+                .gap_4()
+                .child(header_banner())
+                .child(tab_strip()),
+        )
         .child(
             view()
                 .flex_1()
@@ -312,8 +317,15 @@ fn virtualized_queue_list() -> impl IntoElement {
         move |at| {
             let entry = computed(move || items.with(|v| v.get(at.index()).cloned()));
             let is_active_header = move || matches!(entry.get(), Some(QueueItem::ActiveHeader(_)));
-            let is_queued_header =
-                move || matches!(entry.get(), Some(QueueItem::QueuedHeader { has_active: true, .. }));
+            let is_queued_header = move || {
+                matches!(
+                    entry.get(),
+                    Some(QueueItem::QueuedHeader {
+                        has_active: true,
+                        ..
+                    })
+                )
+            };
             let is_game_row = move || {
                 matches!(
                     entry.get(),
@@ -323,6 +335,7 @@ fn virtualized_queue_list() -> impl IntoElement {
 
             view()
                 .w_full()
+                .px_6()
                 .child(when(is_active_header, move || {
                     view().w_full().pb_1p5().child(section_header(move || {
                         let count = entry.with(|opt| match opt {
@@ -333,19 +346,20 @@ fn virtualized_queue_list() -> impl IntoElement {
                     }))
                 }))
                 .child(when(is_queued_header, move || {
-                    view().w_full().pt_3().pb_1p5().child(section_header(move || {
-                        let count = entry.with(|opt| match opt {
-                            Some(QueueItem::QueuedHeader { count, .. }) => *count,
-                            _ => 0,
-                        });
-                        format!("等待挂卡 ({count})")
-                    }))
-                }))
-                .child(when(is_game_row, move || {
                     view()
                         .w_full()
+                        .pt_3()
                         .pb_1p5()
-                        .child(game_row_card(entry))
+                        .child(section_header(move || {
+                            let count = entry.with(|opt| match opt {
+                                Some(QueueItem::QueuedHeader { count, .. }) => *count,
+                                _ => 0,
+                            });
+                            format!("等待挂卡 ({count})")
+                        }))
+                }))
+                .child(when(is_game_row, move || {
+                    view().w_full().pb_1p5().child(game_row_card(entry))
                 }))
         },
     )
@@ -546,11 +560,7 @@ fn game_row_card(entry: Memo<Option<QueueItem>>) -> impl IntoElement {
                         action_sm(
                             ButtonKind::Ghost,
                             move || {
-                                if is_blacklisted() {
-                                    "恢复"
-                                } else {
-                                    "跳过"
-                                }
+                                if is_blacklisted() { "恢复" } else { "跳过" }
                             },
                             move || {
                                 if let Some(app_id) = entry.with_untracked(|opt| {
@@ -569,6 +579,8 @@ fn logs_panel() -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
+        .px_6()
+        .pb_5()
         .gap_2()
         .child(
             view()
@@ -582,7 +594,11 @@ fn logs_panel() -> impl IntoElement {
                         .tabular_nums()
                         .text_color(move || text_color_role(TextRole::Secondary)),
                 )
-                .child(action_sm(ButtonKind::Ghost, "清空日志", store::clear_farming_logs)),
+                .child(action_sm(
+                    ButtonKind::Ghost,
+                    "清空日志",
+                    store::clear_farming_logs,
+                )),
         )
         .child(
             view()
@@ -606,7 +622,9 @@ fn logs_panel() -> impl IntoElement {
                             .child(
                                 text(move || {
                                     entry.with(|opt| {
-                                        opt.as_ref().map(|l| l.timestamp.clone()).unwrap_or_default()
+                                        opt.as_ref()
+                                            .map(|l| l.timestamp.clone())
+                                            .unwrap_or_default()
                                     })
                                 })
                                 .text_xs()

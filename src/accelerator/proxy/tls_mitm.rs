@@ -11,9 +11,9 @@ use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::{DigitallySignedStruct};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -67,6 +67,7 @@ impl ServerCertVerifier for NoCertVerification {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
@@ -218,9 +219,7 @@ pub(super) async fn handle_https_request(
     };
 
     let upstream_port = state.upstream_port_override.unwrap_or(443);
-    let sni_override = matched_rule
-        .as_ref()
-        .and_then(|r| r.sni_override.clone());
+    let sni_override = matched_rule.as_ref().and_then(|r| r.sni_override.clone());
     let ignore_cert = matched_rule
         .as_ref()
         .is_some_and(|r| r.ignore_ssl_cert_verification);
@@ -232,11 +231,7 @@ pub(super) async fn handle_https_request(
 
     let active_scripts: Vec<UserScript> = if state.script_injection_enabled.load(Ordering::Relaxed)
     {
-        state
-            .scripts
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        state.scripts.read().map(|g| g.clone()).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -290,9 +285,7 @@ pub(super) async fn handle_https_request(
     if should_consider_inject && !has_accept_encoding {
         out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
     }
-    if !has_host
-        && let Ok(hv) = HeaderValue::from_str(&host)
-    {
+    if !has_host && let Ok(hv) = HeaderValue::from_str(&host) {
         out_builder = out_builder.header(header::HOST, hv);
     }
     if !req_bytes.is_empty() {
@@ -315,10 +308,11 @@ pub(super) async fn handle_https_request(
         host: &host,
     };
 
-    let (upstream_resp, upstream_ip) = match send_upstream_https_request(&state, &target, out_req).await {
-        Ok(r) => r,
-        Err(err_resp) => return err_resp,
-    };
+    let (upstream_resp, upstream_ip) =
+        match send_upstream_https_request(&state, &target, out_req).await {
+            Ok(r) => r,
+            Err(err_resp) => return err_resp,
+        };
 
     let (resp_parts, resp_body) = upstream_resp.into_parts();
     let raw_resp_bytes = match resp_body.collect().await {
@@ -331,7 +325,10 @@ pub(super) async fn handle_https_request(
         }
     };
 
-    state.metrics.requests_proxied.fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .requests_proxied
+        .fetch_add(1, Ordering::Relaxed);
 
     let is_html = resp_parts
         .headers
@@ -408,7 +405,12 @@ pub(super) async fn handle_https_request(
         format!("{} {} -> {}", resp_parts.status.as_u16(), pq, upstream_ip),
     );
 
-    build_final_response(resp_parts.status, &resp_parts.headers, raw_resp_bytes, false)
+    build_final_response(
+        resp_parts.status,
+        &resp_parts.headers,
+        raw_resp_bytes,
+        false,
+    )
 }
 
 async fn send_upstream_https_request(
@@ -577,7 +579,9 @@ fn build_final_response(
             && (*name == header::CONTENT_ENCODING
                 || *name == header::ETAG
                 || *name == header::CACHE_CONTROL
-                || name.as_str().eq_ignore_ascii_case("content-security-policy")
+                || name
+                    .as_str()
+                    .eq_ignore_ascii_case("content-security-policy")
                 || name
                     .as_str()
                     .eq_ignore_ascii_case("content-security-policy-report-only"))
@@ -667,10 +671,7 @@ pub(crate) fn decompress_body(raw: &[u8], content_encoding: &str) -> Result<Vec<
     Ok(out)
 }
 
-fn capture_steam_session_cookie(
-    slot: &Mutex<Option<(String, String)>>,
-    cookie_header: &str,
-) {
+fn capture_steam_session_cookie(slot: &Mutex<Option<(String, String)>>, cookie_header: &str) {
     let mut secure = None;
     let mut session_id = String::new();
     for part in cookie_header.split(';') {

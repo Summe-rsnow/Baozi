@@ -2,10 +2,10 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex_lite::Regex;
 use serde_json::json;
 
-use super::{url_matches_script, UserScript};
+use super::{UserScript, url_matches_script};
 
 /// Local proxy path intercepted for CORS-free `GM_xmlhttpRequest` calls.
 pub const GM_XHR_ENDPOINT: &str = "/__baozi__/gm_xhr";
@@ -203,11 +203,7 @@ pub fn build_gm_shim_script_with_token(script: &UserScript, gm_xhr_token: Option
 }
 
 /// Injects all enabled `scripts` matching `url` into `html`, returning `(modified_html, injected_count)`.
-pub fn inject_scripts_into_html(
-    html: &str,
-    url: &str,
-    scripts: &[UserScript],
-) -> (String, usize) {
+pub fn inject_scripts_into_html(html: &str, url: &str, scripts: &[UserScript]) -> (String, usize) {
     inject_scripts_into_html_with_token(html, url, scripts, None)
 }
 
@@ -327,7 +323,10 @@ fn escape_closing_script_tag(js: &str) -> String {
 
 /// Removes `<meta http-equiv="Content-Security-Policy" ...>` tags that could block injected inline scripts.
 fn strip_meta_csp_tags(html: &str) -> String {
-    if !html.to_ascii_lowercase().contains("content-security-policy") {
+    if !html
+        .to_ascii_lowercase()
+        .contains("content-security-policy")
+    {
         return html.to_string();
     }
     META_CSP_RE.replace_all(html, "").into_owned()

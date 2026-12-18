@@ -281,10 +281,16 @@ impl<'a> Parser<'a> {
                         self.advance();
                         return Ok(entries);
                     }
-                    return Err(format!("VDF 解析失败：在位置 {} 处遇到多余的 '}}'", self.pos));
+                    return Err(format!(
+                        "VDF 解析失败：在位置 {} 处遇到多余的 '}}'",
+                        self.pos
+                    ));
                 }
                 Some('{') => {
-                    return Err(format!("VDF 解析失败：在位置 {} 处遇到缺少键名的 '{{'", self.pos));
+                    return Err(format!(
+                        "VDF 解析失败：在位置 {} 处遇到缺少键名的 '{{'",
+                        self.pos
+                    ));
                 }
                 Some(_) => {
                     let key = self.parse_token()?;
@@ -351,7 +357,10 @@ impl<'a> Parser<'a> {
                 other => out.push(other),
             }
         }
-        Err(format!("VDF 解析失败：从位置 {} 开始的字符串缺少闭合引号", start))
+        Err(format!(
+            "VDF 解析失败：从位置 {} 开始的字符串缺少闭合引号",
+            start
+        ))
     }
 
     fn parse_unquoted(&mut self) -> Result<String, String> {
@@ -368,7 +377,10 @@ impl<'a> Parser<'a> {
             self.advance();
         }
         if out.is_empty() {
-            return Err(format!("VDF 解析失败：在位置 {} 处期望字符串或标识符", start));
+            return Err(format!(
+                "VDF 解析失败：在位置 {} 处期望字符串或标识符",
+                start
+            ));
         }
         Ok(out)
     }
@@ -393,8 +405,14 @@ pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> 
 
     if path.exists() {
         let bak = backup_path_for(path);
-        fs::copy(path, &bak)
-            .map_err(|e| format!("备份文件失败 ({} -> {}): {}", path.display(), bak.display(), e))?;
+        fs::copy(path, &bak).map_err(|e| {
+            format!(
+                "备份文件失败 ({} -> {}): {}",
+                path.display(),
+                bak.display(),
+                e
+            )
+        })?;
     }
 
     let mut tmp_os = OsString::from(path.as_os_str());

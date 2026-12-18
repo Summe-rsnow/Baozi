@@ -9,9 +9,9 @@ pub use bento::ui::*;
 pub mod icons;
 
 use bento::motion::{
-    effective_duration_for, effective_scale, is_reduced_motion, MotionToken, PRESS_SCALE,
+    MotionToken, PRESS_SCALE, effective_duration_for, effective_scale, is_reduced_motion,
 };
-use nsh_base::{button as base_button, menu_item, theme, MenuItemElement};
+use nsh_base::{MenuItemElement, button as base_button, menu_item, theme};
 use nsh_core::prelude::*;
 
 /// Compact vertical navigation rail item (icon stacked above short label, with left
@@ -34,7 +34,9 @@ pub fn nav_rail_item(
         .justify_center()
         .gap(px(4.0))
         .rounded(move || radius_tier(RadiusTier::Md))
-        .style_when(selected, |s| s.bg(move || control_color(ControlRole::Selected)))
+        .style_when(selected, |s| {
+            s.bg(move || control_color(ControlRole::Selected))
+        })
         .hover(move |s| {
             // Rail sits on an Inset-tone sidebar, so hover uses Raised for clear contrast.
             s.bg(move || {
@@ -201,18 +203,14 @@ pub fn underline_tab(
         .ease_out()
         .duration(move || effective_duration_for(MotionToken::Hover))
         .focus_visible(focus_ring)
-        .child(
-            text(label)
-                .text_sm()
-                .style_with(move |s| {
-                    if active() {
-                        s.font_weight(FontWeight::MEDIUM)
-                            .text_color(move || text_color_role(TextRole::Primary))
-                    } else {
-                        s.text_color(move || text_color_role(TextRole::Secondary))
-                    }
-                }),
-        )
+        .child(text(label).text_sm().style_with(move |s| {
+            if active() {
+                s.font_weight(FontWeight::MEDIUM)
+                    .text_color(move || text_color_role(TextRole::Primary))
+            } else {
+                s.text_color(move || text_color_role(TextRole::Secondary))
+            }
+        }))
         .child(
             view()
                 .absolute()

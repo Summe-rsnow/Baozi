@@ -6,11 +6,11 @@ pub mod parser;
 pub mod presets;
 
 pub use inject::{
-    build_gm_shim_script, build_gm_shim_script_with_token, inject_scripts_into_html,
-    inject_scripts_into_html_with_token, GM_XHR_ENDPOINT, GM_XHR_TOKEN_HEADER,
+    GM_XHR_ENDPOINT, GM_XHR_TOKEN_HEADER, build_gm_shim_script, build_gm_shim_script_with_token,
+    inject_scripts_into_html, inject_scripts_into_html_with_token,
 };
 pub use matcher::{pattern_matches_url, url_matches_script};
-pub use parser::{apply_custom_name_to_source, parse_userscript, UserScript};
+pub use parser::{UserScript, apply_custom_name_to_source, parse_userscript};
 pub use presets::built_in_steam_scripts;
 
 #[cfg(test)]
@@ -81,20 +81,38 @@ console.log("hello </script> world");
     fn matches_and_excludes_urls_accurately() {
         let script = parse_userscript(SAMPLE_SCRIPT, None, false).unwrap();
 
-        assert!(url_matches_script("https://steamcommunity.com/market/", &script));
-        assert!(url_matches_script("https://www.steamcommunity.com/id/gabelogannewell", &script));
-        assert!(url_matches_script("http://steamcommunity.com/app/730", &script));
+        assert!(url_matches_script(
+            "https://steamcommunity.com/market/",
+            &script
+        ));
+        assert!(url_matches_script(
+            "https://www.steamcommunity.com/id/gabelogannewell",
+            &script
+        ));
+        assert!(url_matches_script(
+            "http://steamcommunity.com/app/730",
+            &script
+        ));
         assert!(url_matches_script(
             "https://store.steampowered.com/app/730/CounterStrike_2/",
             &script
         ));
 
         // Excluded path must not match
-        assert!(!url_matches_script("https://steamcommunity.com/login/home/", &script));
+        assert!(!url_matches_script(
+            "https://steamcommunity.com/login/home/",
+            &script
+        ));
 
         // Non-matching domains / spoofing domains must not match
-        assert!(!url_matches_script("https://evilsteamcommunity.com/market/", &script));
-        assert!(!url_matches_script("https://store.steampowered.com/news/", &script));
+        assert!(!url_matches_script(
+            "https://evilsteamcommunity.com/market/",
+            &script
+        ));
+        assert!(!url_matches_script(
+            "https://store.steampowered.com/news/",
+            &script
+        ));
         assert!(!url_matches_script("https://example.com/", &script));
     }
 
@@ -104,7 +122,10 @@ console.log("hello </script> world");
             "/store\\.steampowered\\.com\\/app\\/\\d+/i",
             "https://STORE.steampowered.com/app/570/"
         ));
-        assert!(pattern_matches_url("<all_urls>", "https://steamcommunity.com/"));
+        assert!(pattern_matches_url(
+            "<all_urls>",
+            "https://steamcommunity.com/"
+        ));
         assert!(!pattern_matches_url("<all_urls>", "javascript:alert(1)"));
     }
 
@@ -138,7 +159,10 @@ console.log("hello </script> world");
         assert_eq!(count, 2);
         let head_script_pos = injected.find("data-baozi-script=\"head-s\"").unwrap();
         let head_close_pos = injected.find("</HEAD>").unwrap();
-        assert!(head_script_pos < head_close_pos, "document-start must be before </HEAD>");
+        assert!(
+            head_script_pos < head_close_pos,
+            "document-start must be before </HEAD>"
+        );
 
         let body_script_pos = injected
             .find("data-baozi-script=\"builtin-workshop-image-repair\"")
@@ -165,8 +189,17 @@ console.log("hello </script> world");
     fn built_in_steam_scripts_has_three_baozi_authored_presets() {
         let presets = built_in_steam_scripts();
         assert_eq!(presets.len(), 3);
-        assert!(presets.iter().any(|p| p.id == "builtin-age-gate-bypass" && p.name == "Steam 跳过年龄验证"));
-        assert!(presets.iter().any(|p| p.id == "builtin-workshop-image-repair" && p.name == "Steam 创意工坊大图修复"));
+        assert!(
+            presets
+                .iter()
+                .any(|p| p.id == "builtin-age-gate-bypass" && p.name == "Steam 跳过年龄验证")
+        );
+        assert!(
+            presets
+                .iter()
+                .any(|p| p.id == "builtin-workshop-image-repair"
+                    && p.name == "Steam 创意工坊大图修复")
+        );
         let queue = presets
             .iter()
             .find(|p| p.id == "builtin-auto-discovery-queue" && p.name == "Steam 自动探索队列")
@@ -200,8 +233,15 @@ console.log("hello </script> world");
         let wrapped = apply_custom_name_to_source(plain_js, "纯JS自定义脚本");
         let parsed_wrapped = parse_userscript(&wrapped, None, false).expect("parse wrapped");
         assert_eq!(parsed_wrapped.name, "纯JS自定义脚本");
-        assert!(parsed_wrapped.source.contains("console.log('hello baozi');"));
-        assert!(url_matches_script("https://store.steampowered.com/app/730/", &parsed_wrapped));
+        assert!(
+            parsed_wrapped
+                .source
+                .contains("console.log('hello baozi');")
+        );
+        assert!(url_matches_script(
+            "https://store.steampowered.com/app/730/",
+            &parsed_wrapped
+        ));
     }
 
     #[test]
@@ -229,7 +269,10 @@ console.log("hello </script> world");
             .find(|p| p.id == "builtin-auto-discovery-queue")
             .expect("discovery queue preset");
         assert!(url_matches_script("https://store.steampowered.com/", queue));
-        assert!(url_matches_script("https://store.steampowered.com/explore/", queue));
+        assert!(url_matches_script(
+            "https://store.steampowered.com/explore/",
+            queue
+        ));
 
         let html = r#"<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'self'"><title>Workshop</title></head><body><img id="previewImageMain"></body></html>"#;
         let (out, count) = inject_scripts_into_html(

@@ -1,7 +1,7 @@
 //! Userscript metadata header (`// ==UserScript== ... // ==/UserScript==`) parser.
 
+use ring::digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UserScript {
@@ -199,10 +199,7 @@ pub fn parse_userscript(
 /// - If `source` does not contain a userscript header block at all, wraps it with a minimal valid
 ///   Steam userscript header using `custom_name`.
 pub fn apply_custom_name_to_source(source: &str, custom_name: &str) -> String {
-    let clean_name: String = custom_name
-        .replace(['\r', '\n'], " ")
-        .trim()
-        .to_string();
+    let clean_name: String = custom_name.replace(['\r', '\n'], " ").trim().to_string();
     if clean_name.is_empty() {
         return source.to_string();
     }
@@ -284,12 +281,17 @@ fn normalize_run_at(raw: &str) -> &'static str {
 }
 
 fn derive_script_id(namespace: &str, name: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(namespace.as_bytes());
-    hasher.update(b"::");
-    hasher.update(name.as_bytes());
-    let digest = hasher.finalize();
-    let hex_prefix: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    ctx.update(namespace.as_bytes());
+    ctx.update(b"::");
+    ctx.update(name.as_bytes());
+    let hash = ctx.finish();
+    let hex_prefix: String = hash
+        .as_ref()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     let slug: String = name
         .chars()

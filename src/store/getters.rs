@@ -11,15 +11,15 @@ use crate::scripts::UserScript;
 
 use super::prefs::persist_prefs;
 use super::state::{
-    AccountOrderState, AccountsQueryState, ActiveRouteState, CloseBehaviorState,
-    FarmingSubTab, FarmingSubTabState, LastLoggedInAccountState, Route, ScriptsQueryState,
-    SteamAccountsState, ThemeModeState, accel_busy_sig, accel_config_sig, accel_running_sig,
-    account_avatars_sig,
-    account_order_sig, accounts_busy_sig, accounts_query_sig, cert_status_sig, close_behavior_sig,
-    farming_busy_sig, farming_logs_sig, farming_settings_sig, farming_snapshot_sig,
-    farming_stopping_sig, farming_sub_tab_sig, last_logged_in_account_sig, proxy_stats_sig,
-    route_history_sig, route_sig, scripts_query_sig, scripts_sig, steam_accounts_sig,
-    steam_env_sig, steam_path_override_sig, theme_mode_sig, update_status_sig,
+    AccountOrderState, AccountsQueryState, ActiveRouteState, CloseBehaviorState, ExtensionsTab,
+    ExtensionsTabState, FarmingSubTab, FarmingSubTabState, LastLoggedInAccountState, Route,
+    ScriptsQueryState, SteamAccountsState, ThemeModeState, accel_busy_sig, accel_config_sig,
+    accel_running_sig, account_avatars_sig, account_order_sig, accounts_busy_sig,
+    accounts_query_sig, cert_status_sig, close_behavior_sig, farming_busy_sig, farming_logs_sig,
+    farming_settings_sig, farming_snapshot_sig, farming_stopping_sig, farming_sub_tab_sig,
+    last_logged_in_account_sig, proxy_stats_sig, route_history_sig, route_sig, scripts_query_sig,
+    scripts_sig, steam_accounts_sig, steam_env_sig, steam_path_override_sig, theme_mode_sig,
+    update_status_sig,
 };
 
 pub fn notices() -> NoticeCenter {
@@ -56,13 +56,26 @@ pub fn navigate_back() -> bool {
         route_sig().set(ActiveRouteState(prev));
         return true;
     }
-    if active_route_untracked() == Route::Farming
+    if active_route_untracked() == Route::Extensions
+        && extensions_tab_untracked() == ExtensionsTab::Farming
         && farming_sub_tab_sig().get_untracked().0 == FarmingSubTab::Logs
     {
         set_farming_sub_tab(FarmingSubTab::Queue);
         return true;
     }
     false
+}
+
+pub fn extensions_tab() -> ExtensionsTab {
+    super::state::extensions_tab_sig().get().0
+}
+
+pub fn extensions_tab_untracked() -> ExtensionsTab {
+    super::state::extensions_tab_sig().get_untracked().0
+}
+
+pub fn set_extensions_tab(tab: ExtensionsTab) {
+    super::state::extensions_tab_sig().set(ExtensionsTabState(tab));
 }
 
 pub fn farming_sub_tab() -> FarmingSubTab {

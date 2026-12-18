@@ -203,6 +203,12 @@ fn parse_launch_args_handles_quotes() {
     let parsed = parse_launch_args(r#"-silent -console "+exec autoexec.cfg" -applaunch 730"#);
     assert_eq!(
         parsed,
-        vec!["-silent", "-console", "+exec autoexec.cfg", "-applaunch", "730"]
+        vec![
+            "-silent",
+            "-console",
+            "+exec autoexec.cfg",
+            "-applaunch",
+            "730"
+        ]
     );
 }

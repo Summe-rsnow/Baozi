@@ -56,7 +56,8 @@ fn steam_preset_enables_tls_verification_and_json_roundtrips() {
 
     // Exact matching & port stripping
     assert_eq!(
-        cfg.match_host("STORE.STEAMPOWERED.COM:443").map(|r| r.group),
+        cfg.match_host("STORE.STEAMPOWERED.COM:443")
+            .map(|r| r.group),
         Some(SteamGroupId::Store)
     );
     assert_eq!(
@@ -207,6 +208,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
         let ca = Arc::new(CertificateAuthority::generate_new().expect("generate test CA"));
         let resolver = Arc::new(DynamicCertResolver::new(Arc::clone(&ca)));
 
+        #[allow(deprecated)]
         let upstream_provider = Arc::new(rustls::crypto::ring::default_provider());
         let upstream_tls_cfg = ServerConfig::builder_with_provider(upstream_provider)
             .with_safe_default_protocol_versions()
@@ -281,6 +283,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
             .add(CertificateDer::from(ca.ca_cert_der().to_vec()))
             .unwrap();
         let client_tls_cfg = ClientConfig::builder_with_provider(Arc::new(
+            #[allow(deprecated)]
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()

@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 use crate::farming::{FarmingFinishReason, FarmingSessionSummary};
 use crate::store;
 use crate::ui::{
-    action, border_color, control_color, divider, icons, modal_dialog, radius_tier, status_badge,
-    surface_color, text_color_role, text_field, BorderRole, ButtonKind, ControlRole, RadiusTier,
-    SurfaceRole, TextRole, ValueTone,
+    BorderRole, ButtonKind, ControlRole, RadiusTier, SurfaceRole, TextRole, ValueTone, action,
+    border_color, control_color, divider, icons, modal_dialog, radius_tier, status_badge,
+    surface_color, text_color_role, text_field,
 };
 
 use super::field_label;
@@ -193,67 +193,48 @@ fn farming_summary_content(summary: FarmingSessionSummary) -> impl IntoElement {
                                 .border_color(move || border_color(BorderRole::Subtle))
                                 .bg(move || surface_color(SurfaceRole::Base))
                                 .overflow_hidden()
-                                .child(
-                                    scroll().w_full().child(
-                                        view().w_full().children(
-                                            dropped_games.iter().enumerate().map(|(idx, g)| {
-                                                let name = g.name.clone();
-                                                let count = g.cards_dropped;
-                                                view()
-                                                    .w_full()
-                                                    .child(when(move || idx > 0, divider))
-                                                    .child(
-                                                        view()
-                                                            .w_full()
-                                                            .px_3()
-                                                            .py_2()
-                                                            .flex_row()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .child(
-                                                                text(name)
-                                                                    .flex_1()
-                                                                    .min_w(px(0.0))
-                                                                    .text_xs()
-                                                                    .number_of_lines(1)
-                                                                    .text_color(move || {
-                                                                        text_color_role(
-                                                                            TextRole::Primary,
-                                                                        )
-                                                                    }),
-                                                            )
-                                                            .child(status_badge(
-                                                                format!("+{count} 张"),
-                                                                ValueTone::Ok,
-                                                            )),
-                                                    )
-                                            }),
-                                        ),
-                                    ),
-                                ),
+                                .child(scroll().w_full().child(view().w_full().children(
+                                    dropped_games.iter().enumerate().map(|(idx, g)| {
+                                        let name = g.name.clone();
+                                        let count = g.cards_dropped;
+                                        view().w_full().child(when(move || idx > 0, divider)).child(
+                                            view()
+                                                .w_full()
+                                                .px_3()
+                                                .py_2()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    text(name)
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .text_xs()
+                                                        .number_of_lines(1)
+                                                        .text_color(move || {
+                                                            text_color_role(TextRole::Primary)
+                                                        }),
+                                                )
+                                                .child(status_badge(
+                                                    format!("+{count} 张"),
+                                                    ValueTone::Ok,
+                                                )),
+                                        )
+                                    }),
+                                ))),
                         )
                 },
             ))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(action(
-                        ButtonKind::Primary,
-                        "知道了",
-                        store::close_farming_summary_dialog,
-                    )),
-            ),
+            .child(view().flex_row().justify_end().gap_2().child(action(
+                ButtonKind::Primary,
+                "知道了",
+                store::close_farming_summary_dialog,
+            ))),
     )
 }
 
-fn summary_metric_tile(
-    label: &'static str,
-    value: String,
-    emphasize: bool,
-) -> impl IntoElement {
+fn summary_metric_tile(label: &'static str, value: String, emphasize: bool) -> impl IntoElement {
     view()
         .flex_1()
         .min_w(px(0.0))

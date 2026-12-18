@@ -7,12 +7,14 @@
 
 pub mod accelerator;
 pub mod accounts;
+pub mod extensions;
 pub mod farming;
 pub mod scripts;
 pub mod settings;
 
 pub use accelerator::accelerator_view;
 pub use accounts::accounts_view;
+pub use extensions::extensions_view;
 pub use farming::farming_view;
 pub use scripts::scripts_view;
 pub use settings::settings_view;
@@ -20,7 +22,7 @@ pub use settings::settings_view;
 use chrono::{Local, TimeZone};
 use nsh_core::prelude::*;
 
-use crate::ui::{card, text_color_role, TextRole};
+use crate::ui::{TextRole, card, text_color_role};
 
 /// Convenience wrapper for a grouped section card with title and optional right action.
 pub fn section_card(

@@ -17,15 +17,22 @@ use crate::scripts::UserScript;
 
 static HANDLE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Primary sidebar navigation routes (ordered: Accounts -> Accelerator -> Scripts -> Farming -> Settings).
+/// Primary sidebar navigation routes (ordered: Accounts -> Accelerator -> Extensions -> Settings).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Route {
     #[default]
     Accounts,
     Accelerator,
+    Extensions,
+    Settings,
+}
+
+/// Top-level sub-tabs inside the unified Extensions route (`ISSUE-005`: Scripts & Farming).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExtensionsTab {
+    #[default]
     Scripts,
     Farming,
-    Settings,
 }
 
 /// Sub-tabs inside the native Steam Card Farming view.
@@ -53,6 +60,9 @@ pub(super) struct ActiveRouteState(pub Route);
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct RouteHistoryState(pub Vec<Route>);
+
+#[derive(Default, Clone, PartialEq)]
+pub(super) struct ExtensionsTabState(pub ExtensionsTab);
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct FarmingSubTabState(pub FarmingSubTab);
@@ -192,6 +202,10 @@ pub(super) fn route_sig() -> Signal<ActiveRouteState> {
 pub(super) fn route_history_sig() -> Signal<RouteHistoryState> {
     global::<RouteHistoryState>()
 }
+pub(super) fn extensions_tab_sig() -> Signal<ExtensionsTabState> {
+    global::<ExtensionsTabState>()
+}
+
 pub(super) fn farming_sub_tab_sig() -> Signal<FarmingSubTabState> {
     global::<FarmingSubTabState>()
 }
