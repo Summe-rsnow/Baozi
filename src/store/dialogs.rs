@@ -25,11 +25,11 @@ fn restore_dialog_return_focus() {
 
 use super::state::{
     AboutOpenState, AccountEditorState, ConfirmDeleteScriptState, ConfirmRemoveAccountState,
-    FarmingLogsState, FarmingManualAppDialogState, FarmingSnapshotState, FarmingSummaryDialogState,
-    ScriptEditorState, ScriptEditorTarget, about_open_sig, account_editor_sig,
-    confirm_delete_script_sig, confirm_remove_account_sig, farming_logs_sig,
-    farming_manual_app_dialog_sig, farming_snapshot_sig, farming_summary_dialog_sig,
-    script_editor_sig,
+    FarmingLogsState, FarmingManualAppDialogState, FarmingSessionDialogState, FarmingSnapshotState,
+    FarmingSummaryDialogState, ScriptEditorState, ScriptEditorTarget, about_open_sig,
+    account_editor_sig, confirm_delete_script_sig, confirm_remove_account_sig, farming_logs_sig,
+    farming_manual_app_dialog_sig, farming_session_dialog_sig, farming_snapshot_sig,
+    farming_summary_dialog_sig, script_editor_sig,
 };
 
 pub fn about_open() -> bool {
@@ -148,6 +148,22 @@ pub fn open_farming_manual_app_dialog_from(trigger: ElementRef) {
     set_farming_manual_app_dialog_open(true);
 }
 
+pub fn farming_session_dialog_open() -> bool {
+    farming_session_dialog_sig().get().0
+}
+
+pub fn set_farming_session_dialog_open(open: bool) {
+    farming_session_dialog_sig().set(FarmingSessionDialogState(open));
+    if !open && !any_dialog_open() {
+        restore_dialog_return_focus();
+    }
+}
+
+pub fn open_farming_session_dialog_from(trigger: ElementRef) {
+    set_dialog_return_focus(Some(trigger));
+    set_farming_session_dialog_open(true);
+}
+
 pub fn farming_summary_target() -> Option<FarmingSessionSummary> {
     farming_summary_dialog_sig().get().0
 }
@@ -186,6 +202,7 @@ pub fn any_dialog_open() -> bool {
         || account_editor_target().is_some()
         || confirm_remove_account_target().is_some()
         || farming_manual_app_dialog_open()
+        || farming_session_dialog_open()
         || farming_summary_target().is_some()
 }
 
@@ -193,6 +210,10 @@ pub fn any_dialog_open() -> bool {
 pub fn dismiss_top_dialog() -> bool {
     if farming_summary_dialog_sig().get_untracked().0.is_some() {
         close_farming_summary_dialog();
+        return true;
+    }
+    if farming_session_dialog_sig().get_untracked().0 {
+        set_farming_session_dialog_open(false);
         return true;
     }
     if farming_manual_app_dialog_sig().get_untracked().0 {

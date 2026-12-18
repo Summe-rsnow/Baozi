@@ -113,9 +113,15 @@ impl Default for AcceleratorConfig {
 }
 
 /// Built-in Akamai Steam edge fronting host used by default Steam rules (matching Watt Toolkit),
-/// plus a secondary fallback edge host tried automatically if the primary edge IP is unreachable.
+/// plus secondary fallback edge hosts tried automatically for load balancing and 429 rotation.
 pub const DEFAULT_STEAM_FRONT_DOMAIN: &str = "steamstore-a.akamaihd.net";
 pub const FALLBACK_STEAM_FRONT_DOMAIN: &str = "steambroadcast.akamaized.net";
+pub const STEAM_FRONT_DOMAINS: &[&str] = &[
+    DEFAULT_STEAM_FRONT_DOMAIN,
+    "steamcdn-a.akamaihd.net",
+    FALLBACK_STEAM_FRONT_DOMAIN,
+    "steamuserimages-a.akamaihd.net",
+];
 
 impl AcceleratorConfig {
     /// Returns the default Steam-only preset covering all 6 Steam sub-groups.

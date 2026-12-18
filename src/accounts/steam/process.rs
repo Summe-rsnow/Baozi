@@ -215,3 +215,52 @@ pub fn login_new_account(env: &SteamEnvironment) -> Result<(), String> {
 
     Ok(())
 }
+
+/// Opens a Steam Community URL inside the locally running Steam desktop client's
+/// built-in authenticated browser via `steam://openurl/<url>` so Baozi's local proxy
+/// can immediately capture a fresh `steamLoginSecure` session cookie.
+pub fn open_steam_community_url(env: &SteamEnvironment, url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL 不能为空".to_string());
+    }
+    let steam_uri = format!("steam://openurl/{trimmed}");
+
+    let steam_exe = env.steam_exe.clone().or_else(|| {
+        env.steam_path
+            .as_ref()
+            .map(|p| p.join(steam_exe_name()))
+            .filter(|p| p.exists())
+    });
+
+    if let Some(exe) = steam_exe
+        && exe.exists()
+    {
+        let mut cmd = Command::new(&exe);
+        cmd.arg(&steam_uri);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
+            .map_err(|e| format!("通过 Steam 打开页面失败 ({}): {e}", exe.display()))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &steam_uri])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("唤起 Steam 协议链接失败：{e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("xdg-open")
+            .arg(&steam_uri)
+            .spawn()
+            .map_err(|e| format!("唤起 Steam 协议链接失败：{e}"))?;
+        Ok(())
+    }
+}

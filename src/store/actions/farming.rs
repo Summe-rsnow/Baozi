@@ -2,17 +2,20 @@
 
 use nsh_core::prelude::*;
 
-use crate::accounts::is_steam_running as probe_steam_running;
-use crate::farming::FarmingStrategy;
+use crate::accounts::{is_steam_running as probe_steam_running, open_steam_community_url};
+use crate::farming::{FarmingStrategy, SteamWebSession};
 
 use super::super::getters::notices;
 use super::super::prefs::persist_prefs;
 use super::super::state::{
     FarmingBusyState, FarmingLogsState, FarmingSnapshotState, FarmingStoppingState,
-    accel_config_sig, ensure_farmer, farming_busy_sig, farming_logs_sig, farming_settings_sig,
-    farming_snapshot_sig, farming_stopping_sig, steam_env_sig, test_mode_sig,
+    accel_config_sig, accel_running_sig, ensure_engine, ensure_farmer, farming_busy_sig,
+    farming_logs_sig, farming_settings_sig, farming_snapshot_sig, farming_stopping_sig,
+    steam_env_sig, test_mode_sig,
 };
 use super::{poll_farming_snapshot, poll_steam_running_state};
+
+const STEAM_BADGES_SYNC_URL: &str = "https://steamcommunity.com/my/badges/";
 
 pub(super) fn sync_farmer_config() {
     let settings = farming_settings_sig().get_untracked().0;
@@ -23,14 +26,113 @@ pub(super) fn sync_farmer_config() {
     farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
 }
 
+/// Adopts a passively captured `(steamLoginSecure, sessionid)` from the local proxy.
+/// Returns `true` when the session changed or recovered from an expired state.
+pub(super) fn adopt_captured_steam_session(secure: String, sid: String) -> bool {
+    let was_expired = farming_snapshot_sig().with_untracked(|s| s.0.session_expired);
+    let mut changed = false;
+    farming_settings_sig().update(|s| {
+        if s.0.session.steam_login_secure != secure
+            || (!sid.is_empty() && s.0.session.session_id != sid)
+        {
+            s.0.session.steam_login_secure = secure.clone();
+            if !sid.is_empty() {
+                s.0.session.session_id = sid.clone();
+            }
+            changed = true;
+        }
+    });
+    if changed || was_expired {
+        farming_snapshot_sig().update(|snap| {
+            snap.0.session_expired = false;
+            snap.0.last_error = None;
+        });
+        sync_farmer_config();
+        persist_prefs();
+        return true;
+    }
+    false
+}
+
+/// Saves a user-pasted `steamLoginSecure` or full `Cookie:` header and scans badges immediately.
+pub fn save_manual_farming_session(raw_input: &str) -> Result<(), String> {
+    let parsed = SteamWebSession::from_user_input(raw_input, "");
+    if !parsed.is_configured() {
+        return Err("未识别到有效的 steamLoginSecure，请粘贴完整 Cookie 或令牌值".to_owned());
+    }
+    farming_settings_sig().update(|s| {
+        s.0.session = parsed;
+    });
+    farming_snapshot_sig().update(|snap| {
+        snap.0.session_expired = false;
+        snap.0.last_error = None;
+    });
+    sync_farmer_config();
+    persist_prefs();
+    notices().notify_ok("已保存 Steam 社区会话，正在扫描待掉卡队列…");
+    if !test_mode_sig().get_untracked().0 {
+        scan_farming_badges();
+    }
+    Ok(())
+}
+
+/// Actively triggers Steam's built-in authenticated browser to open the Badges page so Baozi's
+/// local proxy captures `steamLoginSecure` within ~1 second without manual browsing.
+pub fn trigger_steam_session_sync() {
+    if let Some((secure, sid)) = ensure_engine().take_captured_steam_session()
+        && adopt_captured_steam_session(secure, sid)
+    {
+        notices().notify_ok("已同步捕获到的 Steam 社区会话，正在刷新队列…");
+        if !test_mode_sig().get_untracked().0 {
+            scan_farming_badges();
+        }
+        return;
+    }
+
+    if test_mode_sig().get_untracked().0 {
+        notices().notify_info("已触发 Steam 徽章页会话同步");
+        return;
+    }
+
+    if !accel_running_sig().get_untracked().0 {
+        notices().notify_warn(
+            "请先在「网络」页开启 Steam 加速，再点击一键同步（或点击「粘贴 Cookie」手动配置）",
+        );
+        return;
+    }
+
+    let env = steam_env_sig().get_untracked().0;
+    spawn(async move {
+        let live = blocking(probe_steam_running).await.unwrap_or(false);
+        steam_env_sig().update(|e| e.0.steam_running = live);
+        if !live {
+            notices().notify_warn("请先启动并登录本地 Steam 客户端后再同步会话");
+            return;
+        }
+        let open_res = blocking(move || open_steam_community_url(&env, STEAM_BADGES_SYNC_URL))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        match open_res {
+            Ok(()) => notices().notify_info(
+                "已在 Steam 客户端打开徽章页，等待页面加载后将自动捕获会话并刷新队列…",
+            ),
+            Err(err) => notices().notify_bad(err),
+        }
+    });
+}
+
 pub fn scan_farming_badges() {
     if farming_busy_sig().get_untracked().0 {
         return;
     }
+    if let Some((secure, sid)) = ensure_engine().take_captured_steam_session() {
+        let _ = adopt_captured_steam_session(secure, sid);
+    }
     if !farming_settings_sig().with_untracked(|s| s.0.session.is_configured()) {
         poll_steam_running_state();
         notices().notify_info(
-            "开启加速后打开 Steam 即可自动同步待掉卡列表，或直接点「添加游戏」输入 AppID",
+            "尚未捕获到 Steam 社区会话：点击「一键同步会话」或在「网络」开启加速后打开 Steam 徽章页即可自动同步",
         );
         return;
     }

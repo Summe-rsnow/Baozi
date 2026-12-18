@@ -48,11 +48,12 @@ struct DohAnswer {
     data: String,
 }
 
-/// Thread-safe DoH resolver with TTL caching and pinned IP override support.
+/// Thread-safe DoH resolver with TTL caching, per-IP 429 cooldowns, and pinned IP override support.
 #[derive(Debug, Clone)]
 pub struct DohResolver {
     doh_url: String,
     cache: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    rate_limited: Arc<RwLock<HashMap<IpAddr, Instant>>>,
 }
 
 impl DohResolver {
@@ -60,6 +61,7 @@ impl DohResolver {
         Self {
             doh_url: doh_url.into(),
             cache: Arc::new(RwLock::new(HashMap::new())),
+            rate_limited: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -105,7 +107,7 @@ impl DohResolver {
             && entry.expires_at > Instant::now()
             && !entry.ips.is_empty()
         {
-            return Ok(entry.ips.clone());
+            return Ok(self.prioritize_healthy_ips(entry.ips.clone()));
         }
 
         let mut last_err = String::new();
@@ -213,6 +215,44 @@ impl DohResolver {
             entry.ips.remove(pos);
             entry.ips.push(bad_ip);
         }
+    }
+
+    /// Marks `ip` as temporarily rate-limited (HTTP 429) for `cooldown` and demotes it.
+    pub fn mark_ip_rate_limited(&self, host: &str, ip: IpAddr, cooldown: Duration) {
+        if let Ok(mut guard) = self.rate_limited.write() {
+            let now = Instant::now();
+            guard.retain(|_, until| *until > now);
+            guard.insert(ip, now + cooldown);
+        }
+        self.demote_ip(host, ip);
+    }
+
+    /// Returns `true` if `ip` is currently inside a 429 rate-limit cooldown window.
+    pub fn is_ip_rate_limited(&self, ip: IpAddr) -> bool {
+        self.rate_limited
+            .read()
+            .ok()
+            .and_then(|g| g.get(&ip).copied())
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    /// Moves non-rate-limited IPs ahead of any IPs currently in 429 cooldown.
+    fn prioritize_healthy_ips(&self, mut ips: Vec<IpAddr>) -> Vec<IpAddr> {
+        let Ok(guard) = self.rate_limited.read() else {
+            return ips;
+        };
+        if guard.is_empty() {
+            return ips;
+        }
+        let now = Instant::now();
+        ips.sort_by_key(|ip| {
+            if guard.get(ip).is_some_and(|until| *until > now) {
+                1u8
+            } else {
+                0u8
+            }
+        });
+        ips
     }
 
     /// Manually seeds the in-memory cache (useful for tests or custom overrides).

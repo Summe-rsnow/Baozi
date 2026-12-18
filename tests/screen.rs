@@ -440,6 +440,7 @@ fn LargeFarmingListTestApp() -> impl IntoElement {
     store::seed_farming_snapshot_for_test(FarmingSnapshot {
         running: true,
         scanning: false,
+        session_expired: false,
         active_app_ids: vec![1000],
         games,
         total_cards_remaining: 180,
@@ -672,6 +673,29 @@ fn runtime_reduce_motion_theme_switching_and_long_copy_stress() -> Result<(), St
     app.press("label:浅色模式")?;
     app.press("账号")?;
     app.wait_for("登录新账号")?;
+
+    Ok(())
+}
+
+#[test]
+fn farming_session_banner_and_cookie_dialog_open_and_close() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::TestApp>());
+    cfg.viewport = Size::new(Points(920.0), Points(620.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("登录新账号")?;
+    app.press("扩展")?;
+    app.press("挂卡")?;
+
+    // Unconfigured session shows non-alarming capture banner with direct sync & cookie paste actions
+    app.wait_for("尚未捕获 Steam 社区会话")?;
+    app.wait_for("一键同步会话")?;
+    app.press("粘贴 Cookie")?;
+    app.wait_for("配置 Steam 社区会话")?;
+    app.press("取消")?;
+    app.wait_for_gone("配置 Steam 社区会话", Duration::from_secs(2))?;
 
     Ok(())
 }

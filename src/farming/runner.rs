@@ -9,16 +9,27 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 
-use super::badges::{BadgeGame, BadgeScanResult, fetch_card_drop_games_cancellable};
+use super::badges::{
+    BadgeGame, BadgeScanResult, fetch_card_drop_games_cancellable,
+    fetch_single_game_drops_cancellable,
+};
 use super::idler::IdlerPool;
 use super::strategy::{
     FarmingDroppedGame, FarmingFinishReason, FarmingLogEntry, FarmingSessionSummary,
     FarmingSettings, FarmingSnapshot, FarmingStrategy, REFUND_THRESHOLD_HOURS,
-    count_eligible_remaining_cards, effective_check_interval_secs, merge_scanned_and_manual_games,
-    reconcile_scan_drops, select_apps_to_idle,
+    SingleGameDropUpdate, count_eligible_remaining_cards, effective_check_interval_secs,
+    merge_scanned_and_manual_games, reconcile_scan_drops, reconcile_single_game_drop,
+    select_apps_to_idle,
 };
 
 const MAX_FARMING_LOG_LINES: usize = 300;
+const DROP_FLUSH_WAIT_MS: u64 = 3000;
+const DROP_FLUSH_MIN_IDLE_SECS: u64 = 60;
+const MAX_DIRECT_GAMECARD_CHECKS: usize = 3;
+
+pub(crate) fn is_session_expired_error(err: &str) -> bool {
+    err.contains("已过期") || err.contains("未登录")
+}
 
 fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, label: &str) -> MutexGuard<'a, T> {
     mutex.lock().unwrap_or_else(|poisoned| {
@@ -162,11 +173,20 @@ impl CardFarmer {
     ) {
         let manual_ids = settings.manual_app_ids.clone();
         let blacklist = settings.blacklist_app_ids.clone();
-        *lock_or_recover(&self.inner.settings, "settings") = settings;
+        let session_changed = {
+            let mut guard = lock_or_recover(&self.inner.settings, "settings");
+            let changed = guard.session.steam_login_secure != settings.session.steam_login_secure;
+            *guard = settings;
+            changed
+        };
         *lock_or_recover(&self.inner.steam_dir, "steam_dir") = steam_dir;
         *lock_or_recover(&self.inner.doh_url, "doh_url") = doh_url;
 
         let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+        if session_changed {
+            snap.session_expired = false;
+            snap.last_error = None;
+        }
         let scanned_only: Vec<BadgeGame> =
             snap.games.iter().filter(|g| !g.manual).cloned().collect();
         snap.games = merge_scanned_and_manual_games(scanned_only, &manual_ids);
@@ -241,6 +261,7 @@ impl CardFarmer {
                 {
                     let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
                     snap.scanning = false;
+                    snap.session_expired = false;
                     snap.games = merged;
                     snap.total_cards_remaining = total_cards;
                     if let Some(map) = dropped_map_snapshot {
@@ -278,10 +299,14 @@ impl CardFarmer {
             }
             Err(err) => {
                 let was_cancelled = cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed));
+                let expired = is_session_expired_error(&err);
                 {
                     let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
                     snap.scanning = false;
                     if !was_cancelled {
+                        if expired {
+                            snap.session_expired = true;
+                        }
                         snap.last_error = Some(err.clone());
                     }
                 }
@@ -431,6 +456,8 @@ impl CardFarmer {
         }
 
         let mut last_scan = Instant::now();
+        let mut idle_started_at: Option<Instant> = None;
+        let mut targeted_checks_since_full: u32 = 0;
 
         while !stop_flag.load(Ordering::Relaxed) {
             // Probe Steam running state every 15s and require 2 consecutive false checks so a
@@ -469,7 +496,71 @@ impl CardFarmer {
             ));
 
             if settings.session.is_configured() && last_scan.elapsed() >= check_interval {
-                let _ = self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)));
+                let active_non_manual: Vec<u32> = {
+                    let snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+                    snap.active_app_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            snap.games
+                                .iter()
+                                .any(|g| g.app_id == *id && !g.manual && g.cards_remaining > 0)
+                        })
+                        .collect()
+                };
+
+                // ASF / Idle Master style drop-flush: briefly pause active idler workers and wait
+                // 3s so Steam's backend commits playtime & flushes any buffered card drop before
+                // we query `/gamecards/<appid>/` or `/badges/`.
+                if !active_non_manual.is_empty()
+                    && idle_started_at.is_some_and(|t| {
+                        t.elapsed() >= Duration::from_secs(DROP_FLUSH_MIN_IDLE_SECS)
+                    })
+                {
+                    let stopped = lock_or_recover(&self.inner.pool, "pool").stop_all();
+                    if !stopped.is_empty() {
+                        lock_or_recover(&self.inner.snapshot, "snapshot")
+                            .active_app_ids
+                            .clear();
+                        idle_started_at = None;
+                        self.push_log(
+                            "info",
+                            "短暂暂停挂卡 3s 以触发 Steam 掉卡结算，随后复查剩余卡片…",
+                        );
+                        let flush_deadline =
+                            Instant::now() + Duration::from_millis(DROP_FLUSH_WAIT_MS);
+                        while Instant::now() < flush_deadline && !stop_flag.load(Ordering::Relaxed)
+                        {
+                            thread::sleep(Duration::from_millis(150));
+                        }
+                    }
+                }
+                if stop_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                // Prefer lightweight per-game `/gamecards/<appid>/?l=english` verification when
+                // idling 1..=3 games; run a full `/badges/` scan every 3rd cycle or on fallback.
+                let use_targeted = !active_non_manual.is_empty()
+                    && active_non_manual.len() <= MAX_DIRECT_GAMECARD_CHECKS
+                    && targeted_checks_since_full < 2;
+
+                let targeted_ok = if use_targeted {
+                    self.verify_active_games_via_gamecards(
+                        &active_non_manual,
+                        &settings,
+                        &stop_flag,
+                    )
+                } else {
+                    false
+                };
+
+                if targeted_ok {
+                    targeted_checks_since_full += 1;
+                } else if !stop_flag.load(Ordering::Relaxed) {
+                    targeted_checks_since_full = 0;
+                    let _ = self.scan_badges_blocking_cancellable(Some(Arc::clone(&stop_flag)));
+                }
                 last_scan = Instant::now();
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
@@ -576,6 +667,11 @@ impl CardFarmer {
                         last_spawn_err = Some(err);
                     }
                     let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+                    if alive.is_empty() {
+                        idle_started_at = None;
+                    } else if idle_started_at.is_none() || !report.started.is_empty() {
+                        idle_started_at = Some(Instant::now());
+                    }
                     snap.active_app_ids = alive;
                     snap.last_error = last_spawn_err;
                 }
@@ -711,5 +807,134 @@ impl CardFarmer {
         let mut done = lock_or_recover(lock, "farmer_finished");
         *done = true;
         cvar.notify_all();
+    }
+
+    /// Verifies 1..=3 active games directly against `/profiles/<id64>/gamecards/<appid>/?l=english`
+    /// for real-time, low-request drop accuracy. Returns `true` if every active game returned a
+    /// definitive drop count, or `false` to fall back to a full `/badges/` scan.
+    fn verify_active_games_via_gamecards(
+        &self,
+        app_ids: &[u32],
+        settings: &FarmingSettings,
+        stop_flag: &Arc<AtomicBool>,
+    ) -> bool {
+        let doh_url = lock_or_recover(&self.inner.doh_url, "doh_url").clone();
+        {
+            let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+            snap.scanning = true;
+            snap.next_check_secs = None;
+        }
+
+        let mut total_dropped_now = 0u32;
+        let mut any_finished = false;
+        let mut all_ok = true;
+
+        for &app_id in app_ids {
+            if stop_flag.load(Ordering::Relaxed) {
+                all_ok = false;
+                break;
+            }
+            match fetch_single_game_drops_cancellable(
+                &settings.session,
+                &doh_url,
+                app_id,
+                Some(Arc::clone(stop_flag)),
+            ) {
+                Ok(parsed) => {
+                    let Some(rem) = parsed.cards_remaining else {
+                        all_ok = false;
+                        break;
+                    };
+                    if rem == 0 {
+                        any_finished = true;
+                    }
+                    let mut tracking =
+                        lock_or_recover(&self.inner.session_tracking, "session_tracking");
+                    let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+                    let SessionTracking {
+                        prev_cards_by_app,
+                        dropped_by_app,
+                        idled_apps,
+                        game_names,
+                        ..
+                    } = &mut *tracking;
+                    let delta = reconcile_single_game_drop(
+                        prev_cards_by_app,
+                        dropped_by_app,
+                        game_names,
+                        idled_apps,
+                        &mut snap.games,
+                        SingleGameDropUpdate {
+                            app_id,
+                            cards_remaining: rem,
+                            hours_played: parsed.hours_played,
+                            name: parsed.name.as_deref(),
+                        },
+                    );
+                    if delta > 0 {
+                        total_dropped_now += delta;
+                        snap.cards_dropped_session += delta;
+                        snap.dropped_by_app = dropped_by_app.clone();
+                    }
+                    snap.total_cards_remaining =
+                        count_eligible_remaining_cards(&snap.games, &settings.blacklist_app_ids);
+                    snap.session_expired = false;
+                    snap.last_error = None;
+                    let game_label = game_names
+                        .get(&app_id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("App {app_id}"));
+                    drop(snap);
+                    drop(tracking);
+
+                    if delta > 0 {
+                        self.push_log(
+                            "info",
+                            format!(
+                                "精准复查确认 {game_label} 新掉落 {delta} 张卡牌（剩余 {rem} 张）！"
+                            ),
+                        );
+                    } else if rem == 0 {
+                        self.push_log(
+                            "info",
+                            format!("精准复查确认 {game_label} 已无剩余可掉落卡片，切换下一款"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    if !stop_flag.load(Ordering::Relaxed) && is_session_expired_error(&err) {
+                        let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+                        snap.session_expired = true;
+                        snap.last_error = Some(err.clone());
+                        drop(snap);
+                        self.push_log("error", format!("精准复查失败：{err}"));
+                        // Stop fallback full scan when session is definitively expired
+                        lock_or_recover(&self.inner.snapshot, "snapshot").scanning = false;
+                        return true;
+                    }
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+
+        {
+            let mut tracking = lock_or_recover(&self.inner.session_tracking, "session_tracking");
+            tracking.fast_recheck_pending = total_dropped_now > 0;
+        }
+        {
+            let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
+            snap.scanning = false;
+            if all_ok {
+                snap.last_scan_time = Some(Local::now().format("%H:%M:%S").to_string());
+            }
+        }
+
+        if all_ok && any_finished {
+            // If an active game finished, returning `true` immediately lets the scheduler
+            // advance to the next game without waiting for a slow full multi-page scan.
+            return true;
+        }
+        all_ok
     }
 }

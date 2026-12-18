@@ -93,6 +93,15 @@ fn header_banner() -> impl IntoElement {
         .child(
             styled_menu()
                 .trigger(more_menu_trigger("更多挂卡操作"))
+                .child(styled_menu_item(
+                    "在 Steam 中打开徽章页同步",
+                    || {
+                        store::trigger_steam_session_sync();
+                    },
+                ))
+                .child(styled_menu_item("粘贴 Steam 会话 Cookie…", || {
+                    store::set_farming_session_dialog_open(true);
+                }))
                 .child(styled_menu_item("挂卡策略设置…", || {
                     store::set_route(Route::Settings);
                 })),
@@ -194,13 +203,113 @@ fn tab_strip() -> impl IntoElement {
 }
 
 fn queue_panel() -> impl IntoElement {
+    let session_needs_attention = move || {
+        let configured = store::farming_settings().session.is_configured();
+        let snap = store::farming_snapshot();
+        snap.session_expired || (!configured && !snap.running)
+    };
+    let is_session_expired = move || {
+        store::farming_settings().session.is_configured()
+            && store::farming_snapshot().session_expired
+    };
+    let show_other_error = move || {
+        let snap = store::farming_snapshot();
+        snap.last_error.is_some() && !snap.session_expired
+    };
+
     view()
         .flex_1()
         .min_h(px(0.0))
         .gap_3()
-        .child(when(
-            move || store::farming_snapshot().last_error.is_some(),
-            || {
+        .child(when(session_needs_attention, move || {
+            view().w_full().px_6().child(
+                view()
+                    .test_id("farming-session-banner")
+                    .w_full()
+                    .px_3p5()
+                    .py_2p5()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2p5()
+                    .rounded(move || radius_tier(RadiusTier::Md))
+                    .border_1()
+                    .border_color(move || {
+                        let tone = if is_session_expired() {
+                            ValueTone::Bad
+                        } else {
+                            ValueTone::Warn
+                        };
+                        tone.foreground_color().opacity(0.4)
+                    })
+                    .bg(move || {
+                        if is_session_expired() {
+                            ValueTone::Bad.surface_color()
+                        } else {
+                            ValueTone::Warn.surface_color()
+                        }
+                    })
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(220.0))
+                            .gap(px(2.0))
+                            .child(
+                                text(move || {
+                                    if is_session_expired() {
+                                        "Steam 社区会话已过期"
+                                    } else {
+                                        "尚未捕获 Steam 社区会话"
+                                    }
+                                })
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    if is_session_expired() {
+                                        ValueTone::Bad.foreground_color()
+                                    } else {
+                                        ValueTone::Warn.foreground_color()
+                                    }
+                                }),
+                            )
+                            .child(
+                                text(move || {
+                                    if is_session_expired() {
+                                        "登录凭证已失效，请在开启加速后点击「一键同步会话」重新捕获，或手动粘贴新的 steamLoginSecure。"
+                                    } else {
+                                        "Steam 仅在访问社区页时发送登录 Cookie：点击「一键同步会话」在 Steam 中打开徽章页即可自动同步，也可手动粘贴 Cookie。"
+                                    }
+                                })
+                                .text_xs()
+                                .text_color(move || text_color_role(TextRole::Secondary)),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(action_sm(
+                                ButtonKind::Secondary,
+                                move || {
+                                    if is_session_expired() {
+                                        "重新同步会话"
+                                    } else {
+                                        "一键同步会话"
+                                    }
+                                },
+                                store::trigger_steam_session_sync,
+                            ))
+                            .child(action_sm(ButtonKind::Ghost, "粘贴 Cookie", || {
+                                store::set_farming_session_dialog_open(true);
+                            })),
+                    ),
+            )
+        }))
+        .child(when(show_other_error, || {
+            view().w_full().px_6().child(
                 view()
                     .w_full()
                     .px_3p5()
@@ -217,15 +326,15 @@ fn queue_panel() -> impl IntoElement {
                         })
                         .text_xs()
                         .text_color(move || ValueTone::Bad.foreground_color()),
-                    )
-            },
-        ))
+                    ),
+            )
+        }))
         .child(when(
             move || store::farming_snapshot().games.is_empty(),
             || {
                 empty_state(
                     "暂无待挂卡游戏",
-                    "请先启动本地 Steam 客户端；开启「网络加速」后浏览 Steam 会自动同步待掉卡队列，也可直接点击右上角「添加游戏」输入 AppID。",
+                    "请先启动本地 Steam 客户端；点击上方「一键同步会话」自动获取待掉卡列表，也可点击右上角「添加游戏」直接输入 AppID。",
                 )
             },
         ))

@@ -676,3 +676,126 @@ fn decompresses_gzip_deflate_and_brotli_bodies() {
     }
     assert_eq!(proxy::decompress_body(&br_buf, "br").unwrap(), payload);
 }
+
+#[test]
+fn doh_rate_limit_cooldown_deprioritizes_429_ip() {
+    let doh = DohResolver::new("https://dns.alidns.com/dns-query");
+    let ip1: std::net::IpAddr = "23.1.17.10".parse().unwrap();
+    let ip2: std::net::IpAddr = "23.1.17.20".parse().unwrap();
+    doh.insert_cache("steamstore-a.akamaihd.net", vec![ip1, ip2], 120);
+
+    assert_eq!(
+        doh.resolve_ips("steamstore-a.akamaihd.net", None).unwrap(),
+        vec![ip1, ip2]
+    );
+    doh.mark_ip_rate_limited(
+        "steamstore-a.akamaihd.net",
+        ip1,
+        std::time::Duration::from_secs(60),
+    );
+    assert!(doh.is_ip_rate_limited(ip1));
+    assert!(!doh.is_ip_rate_limited(ip2));
+    assert_eq!(
+        doh.resolve_ips("steamstore-a.akamaihd.net", None).unwrap(),
+        vec![ip2, ip1]
+    );
+}
+
+#[test]
+fn html_document_request_filter_skips_workshop_assets_and_xhr() {
+    use http::{HeaderMap, HeaderValue, Method, header};
+
+    let mut doc_headers = HeaderMap::new();
+    doc_headers.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("text/html,application/xhtml+xml,*/*;q=0.8"),
+    );
+    doc_headers.insert("sec-fetch-dest", HeaderValue::from_static("document"));
+    assert!(proxy::is_html_document_request(
+        &Method::GET,
+        "/sharedfiles/filedetails/?id=123456",
+        &doc_headers
+    ));
+
+    let mut script_headers = HeaderMap::new();
+    script_headers.insert("sec-fetch-dest", HeaderValue::from_static("script"));
+    assert!(!proxy::is_html_document_request(
+        &Method::GET,
+        "/public/javascript/workshop.js",
+        &script_headers
+    ));
+
+    let mut xhr_headers = HeaderMap::new();
+    xhr_headers.insert(
+        "x-requested-with",
+        HeaderValue::from_static("XMLHttpRequest"),
+    );
+    assert!(!proxy::is_html_document_request(
+        &Method::GET,
+        "/sharedfiles/ajaxgetcomments/?id=123456",
+        &xhr_headers
+    ));
+
+    assert!(!proxy::is_html_document_request(
+        &Method::GET,
+        "/public/images/skin_1/icon.png",
+        &HeaderMap::new()
+    ));
+    assert!(!proxy::is_html_document_request(
+        &Method::POST,
+        "/sharedfiles/filedetails/?id=123456",
+        &doc_headers
+    ));
+}
+
+#[test]
+fn captures_steam_session_from_multi_cookie_and_set_cookie_headers() {
+    use http::{HeaderMap, HeaderValue, header};
+
+    let slot = Mutex::new(None);
+    let mut req_headers = HeaderMap::new();
+    req_headers.append(
+        header::COOKIE,
+        HeaderValue::from_static("sessionid=sid_abc"),
+    );
+    req_headers.append(
+        header::COOKIE,
+        HeaderValue::from_static("steamLoginSecure=76561198000000099%7C%7CeyJhbGciOiJFZERTQSJ9"),
+    );
+    proxy::capture_steam_session_from_headers(&slot, &req_headers);
+    assert_eq!(
+        slot.lock().unwrap().clone(),
+        Some((
+            "76561198000000099%7C%7CeyJhbGciOiJFZERTQSJ9".to_string(),
+            "sid_abc".to_string()
+        ))
+    );
+
+    // Response Set-Cookie refreshes session token and ignores "deleted"
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static("steamLoginSecure=deleted; Path=/"),
+    );
+    proxy::capture_steam_session_from_set_cookies(&slot, &resp_headers);
+    assert_eq!(
+        slot.lock().unwrap().as_ref().map(|(s, _)| s.as_str()),
+        Some("76561198000000099%7C%7CeyJhbGciOiJFZERTQSJ9")
+    );
+
+    let mut refresh_headers = HeaderMap::new();
+    refresh_headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "steamLoginSecure=76561198000000099%7C%7CNEW_TOKEN_1234567890; Path=/; Secure; HttpOnly",
+        ),
+    );
+    proxy::capture_steam_session_from_set_cookies(&slot, &refresh_headers);
+    assert_eq!(
+        slot.lock().unwrap().clone(),
+        Some((
+            "76561198000000099%7C%7CNEW_TOKEN_1234567890".to_string(),
+            "sid_abc".to_string()
+        ))
+    );
+}

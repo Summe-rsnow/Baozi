@@ -12,7 +12,10 @@ mod farming;
 mod script_editor;
 
 pub use accounts::{account_editor_overlay, confirm_remove_account_overlay};
-pub use farming::{farming_manual_app_dialog_overlay, farming_summary_dialog_overlay};
+pub use farming::{
+    farming_manual_app_dialog_overlay, farming_session_dialog_overlay,
+    farming_summary_dialog_overlay,
+};
 pub use script_editor::{confirm_delete_script_overlay, script_editor_overlay};
 
 use nsh_core::prelude::*;

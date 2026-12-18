@@ -27,7 +27,10 @@ pub(crate) use server::{run_hosts443_server, run_system_proxy_server};
 #[cfg(test)]
 pub(crate) use server::{serve_system_proxy_io, serve_tls_reverse_proxy_io};
 #[cfg(test)]
-pub(crate) use tls_mitm::decompress_body;
+pub(crate) use tls_mitm::{
+    capture_steam_session_from_headers, capture_steam_session_from_set_cookies, decompress_body,
+    is_html_document_request,
+};
 
 const MAX_LOG_ENTRIES: usize = 500;
 pub(super) const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
@@ -83,6 +86,7 @@ pub(crate) struct ProxyState {
     pub tls_acceptor: TlsAcceptor,
     pub verified_connector: TlsConnector,
     pub insecure_connector: TlsConnector,
+    pub upstream_pool: Arc<tls_mitm::UpstreamConnPool>,
     pub doh: Arc<DohResolver>,
     pub metrics: Arc<ProxyMetrics>,
     pub logs: Arc<Mutex<VecDeque<ProxyLogEntry>>>,
@@ -163,6 +167,7 @@ impl ProxyState {
             tls_acceptor: TlsAcceptor::from(Arc::new(server_cfg)),
             verified_connector: TlsConnector::from(Arc::new(verified_cfg)),
             insecure_connector: TlsConnector::from(Arc::new(insecure_cfg)),
+            upstream_pool: Arc::new(tls_mitm::UpstreamConnPool::new()),
             doh,
             metrics,
             logs,

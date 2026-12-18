@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use env::detect_steam_env;
-pub use process::{is_steam_running, login_new_account, parse_launch_args, switch_account};
+pub use process::{
+    is_steam_running, login_new_account, open_steam_community_url, parse_launch_args,
+    switch_account,
+};
 pub use vdf_ops::{
     load_accounts, remove_account_from_vdf, update_localconfig_persona_state, update_loginusers_vdf,
 };

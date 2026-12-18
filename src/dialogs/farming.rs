@@ -77,6 +77,70 @@ pub fn farming_manual_app_dialog_overlay() -> impl IntoElement {
     })
 }
 
+/// Modal dialog to manually paste `steamLoginSecure` or a full Steam Community `Cookie:` header.
+pub fn farming_session_dialog_overlay() -> impl IntoElement {
+    when(store::farming_session_dialog_open, || {
+        let input_sig = signal(String::new());
+        let error_sig = signal(Option::<String>::None);
+
+        modal_dialog(
+            480.0,
+            || store::set_farming_session_dialog_open(false),
+            view()
+                .gap_3()
+                .child(
+                    text("配置 Steam 社区会话")
+                        .role(AccessibilityRole::Header)
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || text_color_role(TextRole::Primary)),
+                )
+                .child(
+                    text("粘贴 steamcommunity.com 的 steamLoginSecure 值或完整 Cookie 请求头；仅用于本地查询你的徽章掉卡进度，不会上传至任何第三方服务器。")
+                        .text_xs()
+                        .text_color(move || text_color_role(TextRole::Secondary)),
+                )
+                .child(
+                    view()
+                        .gap_1()
+                        .child(field_label("steamLoginSecure / Cookie"))
+                        .child(
+                            text_field(
+                                move || input_sig.get(),
+                                "例如 7656119...%7C%7CeyJ... 或 sessionid=...; steamLoginSecure=...",
+                                move |v| input_sig.set(v.to_owned()),
+                            )
+                            .label("Steam 会话 Cookie"),
+                        ),
+                )
+                .child(when(
+                    move || error_sig.get().is_some(),
+                    move || {
+                        text(move || error_sig.get().unwrap_or_default())
+                            .text_xs()
+                            .text_color(move || ValueTone::Bad.foreground_color())
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(action(ButtonKind::Secondary, "取消", || {
+                            store::set_farming_session_dialog_open(false);
+                        }))
+                        .child(action(ButtonKind::Primary, "保存并扫描", move || {
+                            match store::save_manual_farming_session(&input_sig.get_untracked()) {
+                                Ok(()) => store::set_farming_session_dialog_open(false),
+                                Err(err) => error_sig.set(Some(err)),
+                            }
+                        })),
+                ),
+        )
+        .into_element()
+    })
+}
+
 /// Summary dialog shown after card farming ends whenever at least 1 card dropped.
 pub fn farming_summary_dialog_overlay() -> impl IntoElement {
     when(

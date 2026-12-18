@@ -130,6 +130,7 @@ pub struct FarmingSessionSummary {
 pub struct FarmingSnapshot {
     pub running: bool,
     pub scanning: bool,
+    pub session_expired: bool,
     pub active_app_ids: Vec<u32>,
     pub games: Vec<BadgeGame>,
     pub total_cards_remaining: u32,
@@ -175,6 +176,60 @@ pub fn reconcile_scan_drops(
     }
     *prev_cards_by_app = new_map;
     dropped_now
+}
+
+/// Observed state of a single game from `/gamecards/<appid>/?l=english`.
+#[derive(Debug, Clone, Copy)]
+pub struct SingleGameDropUpdate<'a> {
+    pub app_id: u32,
+    pub cards_remaining: u32,
+    pub hours_played: Option<f32>,
+    pub name: Option<&'a str>,
+}
+
+/// Reconciles a single-game `/gamecards/<appid>/?l=english` check result against session tracking
+/// and the live game list. Returns the number of newly dropped cards (`0` if unchanged).
+pub fn reconcile_single_game_drop(
+    prev_cards_by_app: &mut HashMap<u32, u32>,
+    dropped_by_app: &mut HashMap<u32, u32>,
+    game_names: &mut HashMap<u32, String>,
+    idled_apps: &HashSet<u32>,
+    games: &mut Vec<BadgeGame>,
+    update: SingleGameDropUpdate<'_>,
+) -> u32 {
+    if let Some(name) = update.name.filter(|s| !s.is_empty()) {
+        game_names.insert(update.app_id, name.to_string());
+    }
+
+    let prev_cards = prev_cards_by_app.get(&update.app_id).copied().unwrap_or(0);
+    let delta = if prev_cards > update.cards_remaining && idled_apps.contains(&update.app_id) {
+        let d = prev_cards - update.cards_remaining;
+        *dropped_by_app.entry(update.app_id).or_insert(0) += d;
+        d
+    } else {
+        0
+    };
+
+    if update.cards_remaining == 0 {
+        prev_cards_by_app.remove(&update.app_id);
+        games.retain(|g| g.app_id != update.app_id || g.manual);
+    } else {
+        prev_cards_by_app.insert(update.app_id, update.cards_remaining);
+        if let Some(entry) = games
+            .iter_mut()
+            .find(|g| g.app_id == update.app_id && !g.manual)
+        {
+            entry.cards_remaining = update.cards_remaining;
+            if let Some(hours) = update.hours_played {
+                entry.hours_played = entry.hours_played.max(hours);
+            }
+            if let Some(name) = update.name.filter(|s| !s.is_empty()) {
+                entry.name = name.to_string();
+            }
+        }
+    }
+
+    delta
 }
 
 /// Computes the ASF-aligned adaptive check interval in seconds.

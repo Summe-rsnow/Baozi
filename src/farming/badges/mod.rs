@@ -11,8 +11,10 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 
-pub use http::{fetch_card_drop_games, fetch_card_drop_games_cancellable};
-pub use parser::parse_badges_html;
+pub use http::{
+    fetch_card_drop_games, fetch_card_drop_games_cancellable, fetch_single_game_drops_cancellable,
+};
+pub use parser::{parse_badges_html, parse_gamecard_html};
 
 pub(crate) const SCAN_CANCELLED_ERR: &str = "扫描已取消";
 
@@ -114,4 +116,16 @@ pub struct BadgeScanResult {
     pub games: Vec<BadgeGame>,
     pub pages_scanned: u32,
     pub total_pages: u32,
+}
+
+/// Parsed result of a single-game `/profiles/<id64>/gamecards/<appid>/?l=english` page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameCardPageParsed {
+    pub app_id: u32,
+    pub name: Option<String>,
+    /// `Some(n)` when Steam explicitly states `n` drops remaining (`Some(0)` for "No card drops remaining");
+    /// `None` when the page did not contain a recognizable drop-status marker (e.g. error/rate-limit page).
+    pub cards_remaining: Option<u32>,
+    pub hours_played: Option<f32>,
+    pub login_required: bool,
 }

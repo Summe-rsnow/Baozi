@@ -14,12 +14,11 @@ use nsh_core::prelude::*;
 use crate::accounts::is_steam_running as probe_steam_running;
 
 use super::getters::{active_route_untracked, notices};
-use super::prefs::persist_prefs;
 use super::state::{
     AccelRunningState, FarmingLogsState, FarmingSnapshotState, FarmingSummaryDialogState,
     ProxyStatsState, Route, accel_running_sig, ensure_engine, ensure_farmer, farming_logs_sig,
-    farming_settings_sig, farming_snapshot_sig, farming_summary_dialog_sig, proxy_stats_sig,
-    steam_env_sig, test_mode_sig, update_status_sig,
+    farming_snapshot_sig, farming_summary_dialog_sig, proxy_stats_sig, steam_env_sig,
+    test_mode_sig, update_status_sig,
 };
 
 pub use accel::{
@@ -34,8 +33,9 @@ pub use accounts::{
     switch_steam_account_with_state, update_steam_path_override,
 };
 pub use farming::{
-    add_manual_farming_app, clear_farming_logs, remove_manual_farming_app, scan_farming_badges,
-    start_farming, stop_farming, toggle_farming_blacklist, update_farming_settings,
+    add_manual_farming_app, clear_farming_logs, remove_manual_farming_app,
+    save_manual_farming_session, scan_farming_badges, start_farming, stop_farming,
+    toggle_farming_blacklist, trigger_steam_session_sync, update_farming_settings,
 };
 pub use scripts::{
     delete_script, save_script_from_source_with_name, set_global_script_injection, toggle_script,
@@ -80,25 +80,12 @@ pub(super) fn poll_proxy_snapshot() {
         proxy_stats_sig().set(ProxyStatsState(stats));
     }
 
-    // Passively adopt Steam Community login cookies observed on proxied requests.
-    if let Some((secure, sid)) = engine.take_captured_steam_session() {
-        let mut changed = false;
-        farming_settings_sig().update(|s| {
-            if s.0.session.steam_login_secure != secure
-                || (!sid.is_empty() && s.0.session.session_id != sid)
-            {
-                s.0.session.steam_login_secure = secure.clone();
-                if !sid.is_empty() {
-                    s.0.session.session_id = sid.clone();
-                }
-                changed = true;
-            }
-        });
-        if changed {
-            farming::sync_farmer_config();
-            persist_prefs();
-            scan_farming_badges();
-        }
+    // Passively adopt Steam Community login cookies observed on proxied requests/responses.
+    if let Some((secure, sid)) = engine.take_captured_steam_session()
+        && farming::adopt_captured_steam_session(secure, sid)
+    {
+        notices().notify_ok("已自动同步 Steam 社区会话，正在刷新待掉卡队列…");
+        scan_farming_badges();
     }
 }
 

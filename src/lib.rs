@@ -151,6 +151,7 @@ pub fn SeededActiveFarmingTestApp() -> impl IntoElement {
     store::seed_farming_snapshot_for_test(farming::FarmingSnapshot {
         running: true,
         scanning: false,
+        session_expired: false,
         active_app_ids: vec![730],
         games: vec![
             farming::BadgeGame {

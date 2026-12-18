@@ -17,16 +17,17 @@ use rustls_pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::accelerator::config::{DEFAULT_STEAM_FRONT_DOMAIN, FALLBACK_STEAM_FRONT_DOMAIN};
+use crate::accelerator::config::STEAM_FRONT_DOMAINS;
 use crate::accelerator::doh::DohResolver;
 
-use super::parser::parse_badges_html;
-use super::{BadgeScanResult, SCAN_CANCELLED_ERR, SteamWebSession};
+use super::parser::{parse_badges_html, parse_gamecard_html};
+use super::{BadgeScanResult, GameCardPageParsed, SCAN_CANCELLED_ERR, SteamWebSession};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_BADGE_PAGES: u32 = 100;
 const MAX_TOTAL_SCAN_SECS: u64 = 90;
 const MAX_BADGE_PAGE_BYTES: usize = 16 * 1024 * 1024;
+const INTER_PAGE_DELAY_MS: u64 = 350;
 
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -133,6 +134,17 @@ pub fn fetch_card_drop_games_cancellable(
                     "扫描徽章分页超时（已完成 {pages_scanned}/{max_page} 页），保留上次队列并在下个周期重试"
                 ));
             }
+            // Polite inter-page delay to avoid triggering Steam Community HTTP 429 rate limits.
+            let _ = run_cancellable(
+                Duration::from_millis(INTER_PAGE_DELAY_MS),
+                cancel_ref,
+                "",
+                std::future::pending::<()>(),
+            )
+            .await;
+            if is_cancelled(cancel_ref) {
+                return Err(SCAN_CANCELLED_ERR.to_string());
+            }
             let page_path = format!("{resolved_base}?l=english&p={page}");
             let mut attempt_result = fetch_badges_page_following_redirects(
                 &ips,
@@ -204,6 +216,59 @@ pub fn fetch_card_drop_games_cancellable(
     })
 }
 
+/// Fetches a single game's `/gamecards/<appid>/?l=english` page for fast, real-time drop verification
+/// (matching ArchiSteamFarm / Idle Master Extended without re-scanning all paginated `/badges/` pages).
+pub fn fetch_single_game_drops_cancellable(
+    session: &SteamWebSession,
+    doh_url: &str,
+    app_id: u32,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<GameCardPageParsed, String> {
+    if !session.is_configured() {
+        return Err(
+            "尚未配置 Steam 会话（steamLoginSecure），请先通过加速自动捕获或手动粘贴".to_string(),
+        );
+    }
+    if is_cancelled(cancel.as_deref()) {
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("初始化网络运行时失败：{e}"))?;
+
+    let doh = DohResolver::new(doh_url);
+    let ips = resolve_front_ips(&doh, cancel.as_deref())?;
+    let connector = build_tls_connector()?;
+    let cookie = session.cookie_header();
+
+    let path = match session.steam_id64() {
+        Some(id64) => format!("/profiles/{id64}/gamecards/{app_id}/?l=english"),
+        None => format!("/my/gamecards/{app_id}/?l=english"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(25);
+
+    rt.block_on(async move {
+        let (_, html) = fetch_badges_page_following_redirects(
+            &ips,
+            &connector,
+            &path,
+            &cookie,
+            cancel.as_deref(),
+            deadline,
+        )
+        .await?;
+        let parsed = parse_gamecard_html(&html, app_id);
+        if parsed.login_required {
+            return Err(
+                "Steam 登录会话已过期或无效，请重新获取 steamLoginSecure Cookie".to_string(),
+            );
+        }
+        Ok(parsed)
+    })
+}
+
 fn resolve_front_ips(
     doh: &DohResolver,
     cancel: Option<&AtomicBool>,
@@ -212,21 +277,19 @@ fn resolve_front_ips(
         return Err(SCAN_CANCELLED_ERR.to_string());
     }
     let mut out = Vec::new();
-    if let Ok(primary) = doh.resolve_ips(DEFAULT_STEAM_FRONT_DOMAIN, None) {
-        for ip in primary {
-            out.push((DEFAULT_STEAM_FRONT_DOMAIN.to_string(), ip));
+    for &domain in STEAM_FRONT_DOMAINS {
+        if is_cancelled(cancel) {
+            return Err(SCAN_CANCELLED_ERR.to_string());
         }
-    }
-    if is_cancelled(cancel) {
-        return Err(SCAN_CANCELLED_ERR.to_string());
-    }
-    if out.is_empty()
-        && let Ok(fallback) = doh.resolve_ips(FALLBACK_STEAM_FRONT_DOMAIN, None)
-    {
-        for ip in fallback {
-            if !out.iter().any(|(_, existing)| *existing == ip) {
-                out.push((FALLBACK_STEAM_FRONT_DOMAIN.to_string(), ip));
+        if let Ok(resolved) = doh.resolve_ips(domain, None) {
+            for ip in resolved {
+                if !out.iter().any(|(_, existing)| *existing == ip) {
+                    out.push((domain.to_string(), ip));
+                }
             }
+        }
+        if out.len() >= 4 {
+            break;
         }
     }
     if out.is_empty() {
@@ -414,6 +477,8 @@ async fn https_get_steamcommunity(
             .header(header::USER_AGENT, USER_AGENT)
             .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
             .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::PRAGMA, "no-cache")
             .header(header::CONNECTION, "close")
             .body(Full::new(Bytes::new()))
             .map_err(|e| format!("构造请求失败：{e}"))?;
@@ -496,6 +561,18 @@ async fn https_get_steamcommunity(
         };
 
         let text = String::from_utf8_lossy(&decoded).into_owned();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            last_err =
+                format!("Steam 边缘节点 {ip} 返回 HTTP 429（请求过于频繁），正在切换节点重试");
+            let _ = run_cancellable(
+                Duration::from_millis(600),
+                cancel,
+                "",
+                std::future::pending::<()>(),
+            )
+            .await;
+            continue;
+        }
         return Ok((status, location, text));
     }
 

@@ -1,15 +1,20 @@
 //! TLS MITM reverse proxy handler, verified upstream SNI forwarding, decompression, and userscript injection.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
-use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, header};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, header,
+};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
+use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
@@ -20,8 +25,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::accelerator::config::{
-    AccelerateRule, DEFAULT_STEAM_FRONT_DOMAIN, FALLBACK_STEAM_FRONT_DOMAIN, ProxyType,
-    normalize_host,
+    AccelerateRule, DEFAULT_STEAM_FRONT_DOMAIN, ProxyType, STEAM_FRONT_DOMAINS, normalize_host,
 };
 use crate::scripts::{self, GM_XHR_ENDPOINT, UserScript};
 
@@ -74,6 +78,72 @@ impl ServerCertVerifier for NoCertVerification {
     }
 }
 
+const POOL_IDLE_TTL: Duration = Duration::from_secs(45);
+const POOL_MAX_PER_KEY: usize = 4;
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PoolKey {
+    ip: IpAddr,
+    port: u16,
+    sni: String,
+    ignore_cert: bool,
+}
+
+struct PooledSender {
+    sender: SendRequest<Full<Bytes>>,
+    last_used: Instant,
+}
+
+/// Lightweight HTTP/1.1 keep-alive connection pool for upstream TLS edge nodes.
+/// Reusing persistent TLS connections avoids per-subresource handshake bursts that
+/// trigger Akamai / Steam Workshop HTTP 429 rate-limiting.
+pub(crate) struct UpstreamConnPool {
+    idle: Mutex<HashMap<PoolKey, VecDeque<PooledSender>>>,
+}
+
+impl UpstreamConnPool {
+    pub(super) fn new() -> Self {
+        Self {
+            idle: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn take(&self, key: &PoolKey) -> Option<SendRequest<Full<Bytes>>> {
+        let mut guard = self.idle.lock().ok()?;
+        let queue = guard.get_mut(key)?;
+        let now = Instant::now();
+        while let Some(entry) = queue.pop_front() {
+            if now.saturating_duration_since(entry.last_used) <= POOL_IDLE_TTL
+                && !entry.sender.is_closed()
+            {
+                return Some(entry.sender);
+            }
+        }
+        None
+    }
+
+    fn put(&self, key: PoolKey, sender: SendRequest<Full<Bytes>>) {
+        if sender.is_closed() {
+            return;
+        }
+        if let Ok(mut guard) = self.idle.lock() {
+            let now = Instant::now();
+            let queue = guard.entry(key).or_default();
+            queue.retain(|e| {
+                now.saturating_duration_since(e.last_used) <= POOL_IDLE_TTL && !e.sender.is_closed()
+            });
+            if queue.len() < POOL_MAX_PER_KEY {
+                queue.push_back(PooledSender {
+                    sender,
+                    last_used: now,
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct UpstreamCandidate {
     ip: IpAddr,
     sni_domain: Option<String>,
@@ -81,6 +151,7 @@ struct UpstreamCandidate {
 
 struct UpstreamTarget<'a> {
     connector: &'a TlsConnector,
+    ignore_cert: bool,
     sni_override: Option<&'a str>,
     connect_host: &'a str,
     candidates: &'a [UpstreamCandidate],
@@ -121,15 +192,9 @@ pub(super) async fn handle_https_request(
         .unwrap_or_else(|| "/".to_string());
     let full_url = format!("https://{host}{pq}");
 
-    // Passively observe Steam Community login cookies for Baozi's native card farmer (never logged).
-    if (host.eq_ignore_ascii_case("steamcommunity.com")
-        || host.eq_ignore_ascii_case("www.steamcommunity.com"))
-        && let Some(cookie_str) = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-    {
-        capture_steam_session_cookie(&state.captured_steam_session, cookie_str);
+    // Passively observe Steam Community login cookies from all Cookie headers (never logged).
+    if is_steam_community_host(&host) {
+        capture_steam_session_from_headers(&state.captured_steam_session, req.headers());
     }
 
     let matched_rule: Option<AccelerateRule> = state.config.match_host(&host).cloned();
@@ -177,21 +242,30 @@ pub(super) async fn handle_https_request(
             })
             .collect();
 
-        // When using the primary Steam Akamai edge host without a pinned IP, append secondary edge
-        // IPs with their matching Akamai SNI domain so certificate verification succeeds cleanly.
-        if forward_ip.is_none()
-            && resolve_host.eq_ignore_ascii_case(DEFAULT_STEAM_FRONT_DOMAIN)
-            && let Ok(extra) = doh.resolve_ips(FALLBACK_STEAM_FRONT_DOMAIN, None)
-        {
-            for ip in extra {
-                if !out.iter().any(|c| c.ip == ip) {
-                    out.push(UpstreamCandidate {
-                        ip,
-                        sni_domain: Some(FALLBACK_STEAM_FRONT_DOMAIN.to_string()),
-                    });
+        // When using the primary Steam Akamai edge host without a pinned IP, expand across
+        // verified Akamai Steam edge domains so 429 rotation and failover have diverse IPs.
+        if forward_ip.is_none() && resolve_host.eq_ignore_ascii_case(DEFAULT_STEAM_FRONT_DOMAIN) {
+            for &extra_domain in STEAM_FRONT_DOMAINS.iter().skip(1) {
+                if let Ok(extra) = doh.resolve_ips(extra_domain, None) {
+                    for ip in extra {
+                        if !out.iter().any(|c| c.ip == ip) {
+                            out.push(UpstreamCandidate {
+                                ip,
+                                sni_domain: Some(extra_domain.to_string()),
+                            });
+                        }
+                    }
                 }
             }
         }
+        // Keep non-rate-limited edge nodes ahead of recently 429'd nodes.
+        out.sort_by_key(|c| {
+            if doh.is_ip_rate_limited(c.ip) {
+                1u8
+            } else {
+                0u8
+            }
+        });
         Ok::<Vec<UpstreamCandidate>, String>(out)
     })
     .await
@@ -236,10 +310,6 @@ pub(super) async fn handle_https_request(
         Vec::new()
     };
 
-    let should_consider_inject = active_scripts
-        .iter()
-        .any(|s| s.enabled && scripts::url_matches_script(&full_url, s));
-
     let (parts, req_body) = req.into_parts();
     let req_bytes = match req_body.collect().await {
         Ok(c) => c.to_bytes(),
@@ -251,56 +321,30 @@ pub(super) async fn handle_https_request(
         }
     };
 
-    let out_uri: Uri = pq.parse().unwrap_or_else(|_| Uri::from_static("/"));
-    let mut out_builder = Request::builder().method(parts.method).uri(out_uri);
-    let mut has_host = false;
-    let mut has_accept_encoding = false;
-    for (name, val) in &parts.headers {
-        if is_hop_by_hop_header(name) || *name == header::CONTENT_LENGTH {
-            continue;
-        }
-        // Prevent 304 Not Modified on injectable HTML pages so the browser never skips injected scripts.
-        if should_consider_inject
-            && (*name == header::IF_NONE_MATCH || *name == header::IF_MODIFIED_SINCE)
-        {
-            continue;
-        }
-        if *name == header::HOST {
-            has_host = true;
-            // Always preserve the original requested Steam `Host` header for Akamai domain fronting!
-            if let Ok(hv) = HeaderValue::from_str(&host) {
-                out_builder = out_builder.header(header::HOST, hv);
-            } else {
-                out_builder = out_builder.header(name, val);
-            }
-            continue;
-        }
-        if should_consider_inject && *name == header::ACCEPT_ENCODING {
-            has_accept_encoding = true;
-            out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
-            continue;
-        }
-        out_builder = out_builder.header(name, val);
-    }
-    if should_consider_inject && !has_accept_encoding {
-        out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
-    }
-    if !has_host && let Ok(hv) = HeaderValue::from_str(&host) {
-        out_builder = out_builder.header(header::HOST, hv);
-    }
-    if !req_bytes.is_empty() {
-        out_builder = out_builder.header(header::CONTENT_LENGTH, req_bytes.len());
-    }
+    // Only strip conditional cache headers / downgrade Accept-Encoding on actual HTML document
+    // navigations so Workshop subresources (JS/CSS/images/XHR) keep full browser caching.
+    let should_consider_inject = active_scripts
+        .iter()
+        .any(|s| s.enabled && scripts::url_matches_script(&full_url, s))
+        && is_html_document_request(&parts.method, &pq, &parts.headers);
 
-    let Ok(out_req) = out_builder.body(Full::new(req_bytes)) else {
-        return plain_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to construct upstream HTTP request",
-        );
+    let is_idempotent = parts.method == Method::GET || parts.method == Method::HEAD;
+
+    let out_req = match build_upstream_request(
+        &parts.method,
+        &pq,
+        &parts.headers,
+        &host,
+        should_consider_inject,
+        req_bytes.clone(),
+    ) {
+        Ok(r) => r,
+        Err(resp) => return resp,
     };
 
     let target = UpstreamTarget {
         connector,
+        ignore_cert,
         sni_override: sni_override.as_deref(),
         connect_host: &connect_host,
         candidates: &candidates,
@@ -308,13 +352,60 @@ pub(super) async fn handle_https_request(
         host: &host,
     };
 
-    let (upstream_resp, upstream_ip) =
+    let (mut upstream_resp, mut upstream_ip) =
         match send_upstream_https_request(&state, &target, out_req).await {
             Ok(r) => r,
             Err(err_resp) => return err_resp,
         };
 
+    // If the edge node returned HTTP 429 on an idempotent GET/HEAD, mark it rate-limited and
+    // retry once on a different healthy edge node after a short backoff.
+    if upstream_resp.status() == StatusCode::TOO_MANY_REQUESTS {
+        state
+            .doh
+            .mark_ip_rate_limited(&connect_host, upstream_ip, RATE_LIMIT_COOLDOWN);
+        if is_idempotent {
+            let alt_candidates: Vec<UpstreamCandidate> = candidates
+                .iter()
+                .filter(|c| c.ip != upstream_ip)
+                .cloned()
+                .collect();
+            if !alt_candidates.is_empty()
+                && let Ok(retry_req) = build_upstream_request(
+                    &parts.method,
+                    &pq,
+                    &parts.headers,
+                    &host,
+                    should_consider_inject,
+                    req_bytes.clone(),
+                )
+            {
+                state.push_log(
+                    "warn",
+                    &host,
+                    "429-rotate",
+                    format!("HTTP 429 from {upstream_ip}, rotating to alternate Steam edge node"),
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let retry_target = UpstreamTarget {
+                    candidates: &alt_candidates,
+                    ..target
+                };
+                if let Ok((retry_resp, retry_ip)) =
+                    send_upstream_https_request(&state, &retry_target, retry_req).await
+                {
+                    upstream_resp = retry_resp;
+                    upstream_ip = retry_ip;
+                }
+            }
+        }
+    }
+
     let (resp_parts, resp_body) = upstream_resp.into_parts();
+    if is_steam_community_host(&host) {
+        capture_steam_session_from_set_cookies(&state.captured_steam_session, &resp_parts.headers);
+    }
+
     let raw_resp_bytes = match resp_body.collect().await {
         Ok(c) => c.to_bytes(),
         Err(err) => {
@@ -324,6 +415,14 @@ pub(super) async fn handle_https_request(
             );
         }
     };
+
+    // Detect Steam's soft HTML rate-limit error page (HTTP 200/429 with "too many requests")
+    // and demote the edge IP so subsequent requests rotate to a clean node.
+    if resp_parts.status == StatusCode::TOO_MANY_REQUESTS {
+        state
+            .doh
+            .mark_ip_rate_limited(&connect_host, upstream_ip, RATE_LIMIT_COOLDOWN);
+    }
 
     state
         .metrics
@@ -436,6 +535,45 @@ async fn send_upstream_https_request(
         return Ok((resp, first.ip));
     }
 
+    // 1. Fast path: try reusing an idle keep-alive TLS connection from the pool.
+    let mut pending_req = out_req;
+    for candidate in target.candidates.iter().take(4) {
+        let sni = candidate.sni_domain.as_deref().or(target.sni_override);
+        let sni_key = sni.unwrap_or(target.connect_host).to_string();
+        let pool_key = PoolKey {
+            ip: candidate.ip,
+            port: target.upstream_port,
+            sni: sni_key,
+            ignore_cert: target.ignore_cert,
+        };
+        if let Some(mut sender) = state.upstream_pool.take(&pool_key)
+            && sender.ready().await.is_ok()
+        {
+            match sender.try_send_request(pending_req).await {
+                Ok(resp) => {
+                    state.doh.promote_ip(target.connect_host, candidate.ip);
+                    state.upstream_pool.put(pool_key, sender);
+                    return Ok((resp, candidate.ip));
+                }
+                Err(mut err) => {
+                    if let Some(recovered) = err.take_message() {
+                        // Request was not sent yet; recover it and fall back to fresh connection.
+                        pending_req = recovered;
+                    } else {
+                        return Err(plain_error_response(
+                            StatusCode::BAD_GATEWAY,
+                            &format!(
+                                "Upstream pooled connection closed unexpectedly: {}",
+                                err.error()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Cold path: open a fresh TCP + TLS connection and return its sender to the pool.
     let mut connected: Option<(TcpStream, &UpstreamCandidate)> = None;
     let mut last_err = String::new();
     let mut saw_timeout = false;
@@ -484,19 +622,93 @@ async fn send_upstream_https_request(
     };
 
     let sni = chosen.sni_domain.as_deref().or(target.sni_override);
+    let sni_key = sni.unwrap_or(target.connect_host).to_string();
     let server_name = build_upstream_server_name(sni, target.connect_host, chosen.ip);
-    let resp = send_http1_over_tls(
+    let (resp, sender) = send_http1_over_tls_pooled(
         state,
         target.connector,
         server_name,
         tcp,
         target.host,
-        out_req,
+        pending_req,
     )
     .await?;
+    let pool_key = PoolKey {
+        ip: chosen.ip,
+        port: target.upstream_port,
+        sni: sni_key,
+        ignore_cert: target.ignore_cert,
+    };
+    state.upstream_pool.put(pool_key, sender);
     Ok((resp, chosen.ip))
 }
 
+async fn send_http1_over_tls_pooled<IO>(
+    state: &Arc<ProxyState>,
+    connector: &TlsConnector,
+    server_name: ServerName<'static>,
+    io: IO,
+    host: &str,
+    out_req: Request<Full<Bytes>>,
+) -> Result<(Response<Incoming>, SendRequest<Full<Bytes>>), Response<Full<Bytes>>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let tls_stream = match tokio::time::timeout(
+        UPSTREAM_TLS_TIMEOUT,
+        connector.connect(server_name, io),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => {
+            state.push_log(
+                "error",
+                host,
+                "upstream-tls",
+                format!("TLS handshake failed: {err}"),
+            );
+            return Err(plain_error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("Upstream TLS failed: {err}"),
+            ));
+        }
+        Err(_) => {
+            return Err(plain_error_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Upstream TLS handshake timed out",
+            ));
+        }
+    };
+
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
+        .await
+        .map_err(|err| {
+            plain_error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("Upstream HTTP/1.1 handshake failed: {err}"),
+            )
+        })?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let resp = sender.send_request(out_req).await.map_err(|err| {
+        state.push_log(
+            "error",
+            host,
+            "upstream-http",
+            format!("Upstream request failed: {err}"),
+        );
+        plain_error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("Upstream HTTP failed: {err}"),
+        )
+    })?;
+    Ok((resp, sender))
+}
+
+#[cfg(test)]
 async fn send_http1_over_tls<IO>(
     state: &Arc<ProxyState>,
     connector: &TlsConnector,
@@ -671,24 +883,195 @@ pub(crate) fn decompress_body(raw: &[u8], content_encoding: &str) -> Result<Vec<
     Ok(out)
 }
 
-fn capture_steam_session_cookie(slot: &Mutex<Option<(String, String)>>, cookie_header: &str) {
+fn build_upstream_request(
+    method: &Method,
+    pq: &str,
+    headers: &HeaderMap,
+    host: &str,
+    should_consider_inject: bool,
+    req_bytes: Bytes,
+) -> Result<Request<Full<Bytes>>, Response<Full<Bytes>>> {
+    let out_uri: Uri = pq.parse().unwrap_or_else(|_| Uri::from_static("/"));
+    let mut out_builder = Request::builder().method(method.clone()).uri(out_uri);
+    let mut has_host = false;
+    let mut has_accept_encoding = false;
+    for (name, val) in headers {
+        if is_hop_by_hop_header(name)
+            || *name == header::CONTENT_LENGTH
+            || is_proxy_leakage_header(name)
+        {
+            continue;
+        }
+        // Prevent 304 Not Modified on injectable HTML pages so the browser never skips injected scripts.
+        if should_consider_inject
+            && (*name == header::IF_NONE_MATCH || *name == header::IF_MODIFIED_SINCE)
+        {
+            continue;
+        }
+        if *name == header::HOST {
+            has_host = true;
+            // Always preserve the original requested Steam `Host` header for Akamai domain fronting!
+            if let Ok(hv) = HeaderValue::from_str(host) {
+                out_builder = out_builder.header(header::HOST, hv);
+            } else {
+                out_builder = out_builder.header(name, val);
+            }
+            continue;
+        }
+        if should_consider_inject && *name == header::ACCEPT_ENCODING {
+            has_accept_encoding = true;
+            out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
+            continue;
+        }
+        out_builder = out_builder.header(name, val);
+    }
+    if should_consider_inject && !has_accept_encoding {
+        out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
+    }
+    if !has_host && let Ok(hv) = HeaderValue::from_str(host) {
+        out_builder = out_builder.header(header::HOST, hv);
+    }
+    if !req_bytes.is_empty() {
+        out_builder = out_builder.header(header::CONTENT_LENGTH, req_bytes.len());
+    }
+
+    out_builder.body(Full::new(req_bytes)).map_err(|_| {
+        plain_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to construct upstream HTTP request",
+        )
+    })
+}
+
+fn is_proxy_leakage_header(name: &HeaderName) -> bool {
+    let s = name.as_str();
+    s.eq_ignore_ascii_case("x-forwarded-for")
+        || s.eq_ignore_ascii_case("x-forwarded-host")
+        || s.eq_ignore_ascii_case("x-forwarded-proto")
+        || s.eq_ignore_ascii_case("x-real-ip")
+        || s.eq_ignore_ascii_case("forwarded")
+        || s.eq_ignore_ascii_case("via")
+}
+
+/// Returns `true` only when a request looks like a top-level HTML document navigation
+/// eligible for userscript injection (avoiding cache-busting on JS/CSS/images/XHR).
+pub(crate) fn is_html_document_request(method: &Method, pq: &str, headers: &HeaderMap) -> bool {
+    if *method != Method::GET {
+        return false;
+    }
+    if let Some(dest) = headers
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        && !dest.is_empty()
+    {
+        return dest.eq_ignore_ascii_case("document")
+            || dest.eq_ignore_ascii_case("iframe")
+            || dest.eq_ignore_ascii_case("frame");
+    }
+    if let Some(xhr) = headers
+        .get("x-requested-with")
+        .and_then(|v| v.to_str().ok())
+        && xhr.eq_ignore_ascii_case("xmlhttprequest")
+    {
+        return false;
+    }
+    let path_only = pq.split('?').next().unwrap_or(pq).to_ascii_lowercase();
+    for ext in [
+        ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff",
+        ".woff2", ".ttf", ".json", ".xml", ".mp4", ".webm", ".vdf", ".zip",
+    ] {
+        if path_only.ends_with(ext) {
+            return false;
+        }
+    }
+    match headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
+        Some(accept) => {
+            let lower = accept.to_ascii_lowercase();
+            lower.contains("text/html") || lower.contains("*/*")
+        }
+        None => true,
+    }
+}
+
+fn is_steam_community_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("steamcommunity.com")
+        || host.eq_ignore_ascii_case("www.steamcommunity.com")
+}
+
+fn is_valid_steam_login_secure(val: &str) -> bool {
+    let trimmed = val.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("deleted") && trimmed.len() >= 16
+}
+
+pub(crate) fn capture_steam_session_from_headers(
+    slot: &Mutex<Option<(String, String)>>,
+    headers: &HeaderMap,
+) {
     let mut secure = None;
     let mut session_id = String::new();
-    for part in cookie_header.split(';') {
-        let Some((k, v)) = part.trim().split_once('=') else {
+    for cookie_val in headers.get_all(header::COOKIE) {
+        let Ok(cookie_header) = cookie_val.to_str() else {
+            continue;
+        };
+        for part in cookie_header.split(';') {
+            let Some((k, v)) = part.trim().split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            if key == "steamLoginSecure" && is_valid_steam_login_secure(val) {
+                secure = Some(val.to_string());
+            } else if key == "sessionid" && !val.is_empty() && !val.eq_ignore_ascii_case("deleted")
+            {
+                session_id = val.to_string();
+            }
+        }
+    }
+    if let Some(sec) = secure
+        && let Ok(mut guard) = slot.lock()
+    {
+        let merged_sid = if !session_id.is_empty() {
+            session_id
+        } else {
+            guard.as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
+        };
+        *guard = Some((sec, merged_sid));
+    }
+}
+
+pub(crate) fn capture_steam_session_from_set_cookies(
+    slot: &Mutex<Option<(String, String)>>,
+    headers: &HeaderMap,
+) {
+    let mut secure = None;
+    let mut session_id = String::new();
+    for set_cookie in headers.get_all(header::SET_COOKIE) {
+        let Ok(raw) = set_cookie.to_str() else {
+            continue;
+        };
+        let Some(first_pair) = raw.split(';').next() else {
+            continue;
+        };
+        let Some((k, v)) = first_pair.trim().split_once('=') else {
             continue;
         };
         let key = k.trim();
         let val = v.trim();
-        if key == "steamLoginSecure" && !val.is_empty() {
+        if key == "steamLoginSecure" && is_valid_steam_login_secure(val) {
             secure = Some(val.to_string());
-        } else if key == "sessionid" && !val.is_empty() {
+        } else if key == "sessionid" && !val.is_empty() && !val.eq_ignore_ascii_case("deleted") {
             session_id = val.to_string();
         }
     }
     if let Some(sec) = secure
         && let Ok(mut guard) = slot.lock()
     {
-        *guard = Some((sec, session_id));
+        let merged_sid = if !session_id.is_empty() {
+            session_id
+        } else {
+            guard.as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
+        };
+        *guard = Some((sec, merged_sid));
     }
 }

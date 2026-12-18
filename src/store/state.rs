@@ -191,6 +191,9 @@ pub(super) struct ConfirmRemoveAccountState(pub Option<SteamAccount>);
 pub(super) struct FarmingManualAppDialogState(pub bool);
 
 #[derive(Default, Clone, PartialEq)]
+pub(super) struct FarmingSessionDialogState(pub bool);
+
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct FarmingSummaryDialogState(pub Option<FarmingSessionSummary>);
 
 pub(super) fn test_mode_sig() -> Signal<TestModeState> {
@@ -304,6 +307,9 @@ pub(super) fn confirm_remove_account_sig() -> Signal<ConfirmRemoveAccountState> 
 }
 pub(super) fn farming_manual_app_dialog_sig() -> Signal<FarmingManualAppDialogState> {
     global::<FarmingManualAppDialogState>()
+}
+pub(super) fn farming_session_dialog_sig() -> Signal<FarmingSessionDialogState> {
+    global::<FarmingSessionDialogState>()
 }
 pub(super) fn farming_summary_dialog_sig() -> Signal<FarmingSummaryDialogState> {
     global::<FarmingSummaryDialogState>()

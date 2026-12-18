@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::strategy::{SingleGameDropUpdate, reconcile_single_game_drop};
 use super::*;
 
 fn game(app_id: u32, cards: u32, hours: f32) -> BadgeGame {
@@ -117,4 +118,54 @@ fn farmer_recovers_cleanly_from_poisoned_mutex() {
     let logs = farmer.recent_logs();
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].message, "survived poisoned mutex");
+}
+
+#[test]
+fn reconcile_single_game_drop_tracks_drops_and_removes_finished_game() {
+    let mut prev = HashMap::from([(730, 3), (620, 2)]);
+    let mut dropped = HashMap::new();
+    let mut names = HashMap::from([(730, "CS2".to_string())]);
+    let idled = HashSet::from([730]);
+    let mut games = vec![game(730, 3, 2.1), game(620, 2, 1.0)];
+
+    // 730 drops 1 card (3 -> 2) and playtime increases
+    let d1 = reconcile_single_game_drop(
+        &mut prev,
+        &mut dropped,
+        &mut names,
+        &idled,
+        &mut games,
+        SingleGameDropUpdate {
+            app_id: 730,
+            cards_remaining: 2,
+            hours_played: Some(2.6),
+            name: Some("Counter-Strike 2"),
+        },
+    );
+    assert_eq!(d1, 1);
+    assert_eq!(dropped.get(&730), Some(&1));
+    assert_eq!(games.len(), 2);
+    assert_eq!(games[0].cards_remaining, 2);
+    assert!((games[0].hours_played - 2.6).abs() < 0.01);
+    assert_eq!(games[0].name, "Counter-Strike 2");
+
+    // 730 finishes remaining 2 cards (2 -> 0) and is removed from queue immediately
+    let d2 = reconcile_single_game_drop(
+        &mut prev,
+        &mut dropped,
+        &mut names,
+        &idled,
+        &mut games,
+        SingleGameDropUpdate {
+            app_id: 730,
+            cards_remaining: 0,
+            hours_played: Some(3.4),
+            name: None,
+        },
+    );
+    assert_eq!(d2, 2);
+    assert_eq!(dropped.get(&730), Some(&3));
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].app_id, 620);
+    assert!(!prev.contains_key(&730));
 }
