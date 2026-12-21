@@ -103,16 +103,16 @@ pub fn screen() -> impl IntoElement {
         let about_win = win_tray.clone();
 
         let accel_menu_label = if accel_running {
-            "停止 Steam 加速"
+            "停止 Steam 代理"
         } else {
-            "启动 Steam 加速"
+            "启动 Steam 代理"
         };
 
         set_tray(
             tray()
                 .icon(icons::tray_icon_src())
                 .tooltip(format!(
-                    "Baozi v{} — Steam 加速{}",
+                    "Baozi v{} — Steam 代理{}",
                     crate::APP_VERSION,
                     if accel_running { "（运行中）" } else { "" }
                 ))
@@ -194,8 +194,8 @@ fn title_bar() -> impl IntoElement {
         .child(when(store::is_accel_running, || {
             status_badge(
                 move || match store::proxy_mode() {
-                    ProxyMode::Hosts443 => "加速中 · Hosts",
-                    ProxyMode::SystemProxy => "加速中 · 系统代理",
+                    ProxyMode::Hosts443 => "代理中 · Hosts",
+                    ProxyMode::SystemProxy => "代理中 · 系统代理",
                 },
                 ValueTone::Ok,
             )
@@ -226,12 +226,6 @@ fn nav_rail() -> impl IntoElement {
                     icons::USERS,
                     "账号",
                     || store::set_route(Route::Accounts),
-                ))
-                .child(nav_rail_item(
-                    move || store::active_route() == Route::Accelerator,
-                    icons::ZAP,
-                    "网络",
-                    || store::set_route(Route::Accelerator),
                 ))
                 .child(
                     view()
@@ -295,10 +289,6 @@ fn workspace() -> impl IntoElement {
             .h_full()
             .bind_opacity(&nav_opacity)
             .bind_translate_y(&nav_y)
-            .child(when(
-                move || store::active_route() == Route::Accelerator,
-                views::accelerator_view,
-            ))
             .child(when(
                 move || store::active_route() == Route::Accounts,
                 views::accounts_view,

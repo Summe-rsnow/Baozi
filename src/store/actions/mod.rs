@@ -133,15 +133,6 @@ pub fn refresh_current_view() {
                 notices().notify_info("正在刷新本地 Steam 账号…");
             }
         }
-        Route::Accelerator => {
-            if test_mode {
-                notices().notify_info("已刷新网络加速状态");
-            } else {
-                refresh_cert_status();
-                poll_proxy_snapshot();
-                notices().notify_info("已刷新网络加速与证书状态");
-            }
-        }
         Route::Extensions => match super::getters::extensions_tab_untracked() {
             super::state::ExtensionsTab::Scripts => {
                 notices().notify_info("已刷新脚本列表");

@@ -25,11 +25,11 @@ fn renders_shell_with_name_version_and_vertical_rail() -> Result<(), String> {
     assert!(app.shows("Baozi"));
     assert!(app.shows(concat!("v", env!("CARGO_PKG_VERSION"))));
     assert!(app.shows("账号"));
-    assert!(app.shows("网络"));
+    assert!(!app.shows("网络"));
     assert!(app.shows("扩展"));
     assert!(app.shows("设置"));
 
-    // Verify vertical sidebar order: 账号切换 -> 网络加速 -> 脚本配置 -> 自动挂卡 -> 设置
+    // Verify vertical sidebar order: 账号 -> 扩展 -> 设置
     let layout = app.screen().layout_nodes();
     let y_of = |label: &str| -> Result<f32, String> {
         let id = app.screen().id(&format!("role:button[{label}]"))?;
@@ -40,30 +40,21 @@ fn renders_shell_with_name_version_and_vertical_rail() -> Result<(), String> {
             .ok_or_else(|| format!("missing layout bounds for `{label}`"))
     };
     let y_acc = y_of("账号")?;
-    let y_accel = y_of("网络")?;
     let y_ext = y_of("扩展")?;
     let y_settings = y_of("设置")?;
-    assert!(y_acc < y_accel && y_accel < y_ext && y_ext < y_settings);
+    assert!(y_acc < y_ext && y_ext < y_settings);
     Ok(())
 }
 
 #[test]
-fn navigates_across_all_five_rail_routes() -> Result<(), String> {
+fn navigates_across_all_rail_routes() -> Result<(), String> {
     let mut app = start_desktop()?;
     // Default route 1: 账号切换（无家庭共享）
     assert!(app.shows("登录新账号"));
     assert!(app.shows("暂无本地 Steam 账号记录"));
     assert!(!app.shows("家庭共享"));
 
-    // Route 2: 网络加速（无代理日志标签）
-    app.press("网络")?;
-    app.wait_for("一键加速")?;
-    assert!(app.shows("Steam 服务"));
-    assert!(app.shows("Steam 社区"));
-    assert!(app.shows("Steam 商店"));
-    assert!(!app.shows("代理日志"));
-
-    // Route 3: 脚本配置
+    // Route 2: 扩展 -> 脚本配置
     app.press("扩展")?;
     app.press("id:extensions-tabs >> 脚本")?;
     app.wait_for("全局脚本注入")?;
@@ -72,7 +63,7 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     assert!(!app.shows("恢复内置预设"));
     assert!(app.shows("Steam 跳过年龄验证"));
 
-    // Route 4: 自动挂卡（无会话配置、无挂卡设置子页，Steam 未运行时禁止启动）
+    // Route 2: 扩展 -> 自动挂卡（无会话配置、无挂卡设置子页，Steam 未运行时禁止启动）
     app.press("扩展")?;
     app.press("id:extensions-tabs >> 挂卡")?;
     app.wait_for("等待 Steam 运行")?;
@@ -83,10 +74,11 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
     assert!(!app.shows("挂卡设置"));
     assert!(!app.shows("配置 Steam 会话"));
 
-    // Route 5: 设置（包含居中的自动挂卡设置）
+    // Route 3: 设置（包含 Steam 上游代理设置与自动挂卡设置）
     app.press("设置")?;
     app.wait_for("通用与启动")?;
-    assert!(app.shows("Steam 与代理高级设置"));
+    assert!(app.shows("Steam 代理设置"));
+    assert!(app.shows("自定义上游代理（HTTP / SOCKS5）"));
     assert!(app.shows("自动挂卡设置"));
     assert!(app.shows("智能模式（推荐）"));
     assert!(!app.shows("ASF 路径与 IPC 设置"));
@@ -96,24 +88,20 @@ fn navigates_across_all_five_rail_routes() -> Result<(), String> {
 }
 
 #[test]
-fn toggles_steam_group_and_switches_accelerator_modes() -> Result<(), String> {
+fn configures_upstream_proxy_and_switches_proxy_modes_in_settings() -> Result<(), String> {
     let mut app = start_desktop()?;
-    app.press("网络")?;
-    app.wait_for("Hosts · 已选 6/6 项")?;
+    app.press("设置")?;
+    app.wait_for("Steam 代理设置")?;
+    assert!(app.shows("Steam 社区"));
+    assert!(app.shows("Steam 商店"));
+    assert!(app.shows("自定义上游代理（HTTP / SOCKS5）"));
 
-    // Toggle off Steam 社区 group checkbox (accessibility label matches group label)
-    app.press("Steam 社区")?;
-    app.wait_for("Hosts · 已选 5/6 项")?;
-
-    // Switch proxy mode via 加速设置 menu
-    app.press("加速设置")?;
-    app.wait_for("系统代理模式")?;
+    // Switch proxy mode to SystemProxy in Settings
     app.press("系统代理模式")?;
-    app.wait_for("系统代理 :26501 · 已选 5/6 项")?;
+    app.wait_for("已切换至系统代理模式")?;
 
-    assert!(!app.shows("代理日志"));
-    assert!(!app.shows("steamcommunity.com"));
-    assert!(!app.shows("store.steampowered.com"));
+    // Toggle off Steam 社区 group switch in Settings
+    app.press("Steam 社区")?;
 
     Ok(())
 }
@@ -230,6 +218,57 @@ fn drags_account_cards_to_reorder_and_shows_last_login_badge() -> Result<(), Str
         gamma_after.origin.x.0
     );
     assert!(app.shows("上次登录"));
+
+    Ok(())
+}
+
+#[test]
+fn account_card_avatar_fills_inner_width_symmetrically() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededAccountsTestApp>());
+    cfg.viewport = Size::new(Points(1040.0), Points(680.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("Baozi")?;
+
+    app.press("账号")?;
+    app.wait_for("Alpha")?;
+
+    let layout = app.screen().layout_nodes();
+    let card_id = app.screen().id("id:account-card >> nth=0")?;
+    let avatar_id = app.screen().id("id:account-avatar >> nth=0")?;
+    let card_bounds = layout
+        .iter()
+        .find(|n| n.id == card_id)
+        .map(|n| n.bounds)
+        .ok_or("account card bounds missing")?;
+    let avatar_bounds = layout
+        .iter()
+        .find(|n| n.id == avatar_id)
+        .map(|n| n.bounds)
+        .ok_or("account avatar bounds missing")?;
+
+    let left_gap = avatar_bounds.origin.x.0 - card_bounds.origin.x.0;
+    let right_gap = (card_bounds.origin.x.0 + card_bounds.size.width.0)
+        - (avatar_bounds.origin.x.0 + avatar_bounds.size.width.0);
+
+    assert!(
+        (left_gap - right_gap).abs() <= 1.0,
+        "Expected symmetric left/right gaps inside account card, got left={left_gap:.2}, right={right_gap:.2} (card_w={:.2}, avatar_w={:.2})",
+        card_bounds.size.width.0,
+        avatar_bounds.size.width.0
+    );
+    assert!(
+        (avatar_bounds.size.width.0 - avatar_bounds.size.height.0).abs() <= 1.0,
+        "Expected square avatar, got {:.2}x{:.2}",
+        avatar_bounds.size.width.0,
+        avatar_bounds.size.height.0
+    );
+    assert!(
+        avatar_bounds.size.width.0 > 144.0,
+        "Expected avatar width ({:.2}) to scale responsively beyond fixed 144px at 1040px viewport",
+        avatar_bounds.size.width.0
+    );
 
     Ok(())
 }
@@ -653,15 +692,12 @@ fn runtime_reduce_motion_theme_switching_and_long_copy_stress() -> Result<(), St
     app.wait_for("超长自定义备注用于验证 Baozi M4 账号卡片单行省略与主题切换稳定性_0123456789")?;
 
     // Toggle reduce_motion ON at runtime, switch Light -> Dark -> System, navigate across routes,
-    // toggle Steam Services accordion (`L`), and open/close About dialog (`O`).
+    // and open/close About dialog (`O`).
     app.press("id:toggle-runtime-reduced")?;
     app.press("label:深色模式")?;
-    app.press("网络")?;
-    app.wait_for("Steam 服务")?;
-    app.press("label:展开或收起 Steam 服务")?;
-    app.wait_for_gone("Steam 社区", Duration::from_secs(2))?;
-    app.press("label:展开或收起 Steam 服务")?;
-    app.wait_for("Steam 社区")?;
+    app.press("设置")?;
+    app.wait_for("Steam 代理设置")?;
+    assert!(app.shows("Steam 社区"));
 
     app.press(concat!("v", env!("CARGO_PKG_VERSION")))?;
     app.wait_for("检测更新")?;
@@ -670,7 +706,7 @@ fn runtime_reduce_motion_theme_switching_and_long_copy_stress() -> Result<(), St
 
     // Toggle reduce_motion back OFF and restore Light mode cleanly.
     app.press("id:toggle-runtime-reduced")?;
-    app.press("label:浅色模式")?;
+    app.press("label:浅色模式 >> nth=0")?;
     app.press("账号")?;
     app.wait_for("登录新账号")?;
 

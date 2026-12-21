@@ -252,7 +252,9 @@ pub(super) async fn handle_gm_xhr_request(
 
     state.push_log("info", "gm_xhr", &xhr_req.method, xhr_req.url.clone());
 
-    let result = tokio::task::spawn_blocking(move || execute_gm_xhr(xhr_req)).await;
+    let proxy_url = state.upstream_proxy.as_ref().map(|p| p.ureq_proxy_url());
+    let result =
+        tokio::task::spawn_blocking(move || execute_gm_xhr(xhr_req, proxy_url.as_deref())).await;
     match result {
         Ok(Ok(resp)) => gm_xhr_json_response(
             StatusCode::OK,
@@ -272,13 +274,18 @@ pub(super) async fn handle_gm_xhr_request(
     }
 }
 
-fn execute_gm_xhr(req: GmXhrRequest) -> Result<GmXhrResponse, String> {
+fn execute_gm_xhr(req: GmXhrRequest, proxy_url: Option<&str>) -> Result<GmXhrResponse, String> {
     let timeout_ms = req.timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000);
-    let cfg = ureq::Agent::config_builder()
+    let mut cfg_builder = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_millis(timeout_ms)))
         .http_status_as_error(false)
-        .max_redirects(0)
-        .build();
+        .max_redirects(0);
+    if let Some(url) = proxy_url
+        && let Ok(proxy) = ureq::Proxy::new(url)
+    {
+        cfg_builder = cfg_builder.proxy(Some(proxy));
+    }
+    let cfg = cfg_builder.build();
     let agent = ureq::Agent::new_with_config(cfg);
 
     let method = req.method.trim().to_ascii_uppercase();

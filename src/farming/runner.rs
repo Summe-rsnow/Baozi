@@ -80,7 +80,7 @@ pub(super) struct CardFarmerInner {
     runtime: Mutex<Option<FarmerRuntime>>,
     settings: Mutex<FarmingSettings>,
     steam_dir: Mutex<Option<PathBuf>>,
-    doh_url: Mutex<String>,
+    upstream_proxy: Mutex<String>,
 }
 
 /// Thread-safe handle to Baozi's native local Steam card farming engine.
@@ -109,7 +109,7 @@ impl CardFarmer {
                 runtime: Mutex::new(None),
                 settings: Mutex::new(FarmingSettings::default()),
                 steam_dir: Mutex::new(None),
-                doh_url: Mutex::new("https://dns.alidns.com/dns-query".to_string()),
+                upstream_proxy: Mutex::new(String::new()),
             }),
         }
     }
@@ -169,7 +169,7 @@ impl CardFarmer {
         &self,
         settings: FarmingSettings,
         steam_dir: Option<PathBuf>,
-        doh_url: String,
+        upstream_proxy: String,
     ) {
         let manual_ids = settings.manual_app_ids.clone();
         let blacklist = settings.blacklist_app_ids.clone();
@@ -180,7 +180,7 @@ impl CardFarmer {
             changed
         };
         *lock_or_recover(&self.inner.steam_dir, "steam_dir") = steam_dir;
-        *lock_or_recover(&self.inner.doh_url, "doh_url") = doh_url;
+        *lock_or_recover(&self.inner.upstream_proxy, "upstream_proxy") = upstream_proxy;
 
         let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
         if session_changed {
@@ -203,9 +203,9 @@ impl CardFarmer {
         &self,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<BadgeScanResult, String> {
-        let (settings, doh_url) = {
+        let (settings, upstream_proxy) = {
             let s = lock_or_recover(&self.inner.settings, "settings").clone();
-            let u = lock_or_recover(&self.inner.doh_url, "doh_url").clone();
+            let u = lock_or_recover(&self.inner.upstream_proxy, "upstream_proxy").clone();
             (s, u)
         };
 
@@ -215,9 +215,10 @@ impl CardFarmer {
             snap.next_check_secs = None;
             snap.last_error = None;
         }
-        self.push_log("info", "正在通过 Akamai 加速通道扫描 Steam 徽章掉卡进度…");
+        self.push_log("info", "正在扫描 Steam 徽章掉卡进度…");
 
-        let result = fetch_card_drop_games_cancellable(&settings.session, &doh_url, cancel.clone());
+        let result =
+            fetch_card_drop_games_cancellable(&settings.session, &upstream_proxy, cancel.clone());
 
         match result {
             Ok(scan) => {
@@ -818,7 +819,7 @@ impl CardFarmer {
         settings: &FarmingSettings,
         stop_flag: &Arc<AtomicBool>,
     ) -> bool {
-        let doh_url = lock_or_recover(&self.inner.doh_url, "doh_url").clone();
+        let upstream_proxy = lock_or_recover(&self.inner.upstream_proxy, "upstream_proxy").clone();
         {
             let mut snap = lock_or_recover(&self.inner.snapshot, "snapshot");
             snap.scanning = true;
@@ -836,7 +837,7 @@ impl CardFarmer {
             }
             match fetch_single_game_drops_cancellable(
                 &settings.session,
-                &doh_url,
+                &upstream_proxy,
                 app_id,
                 Some(Arc::clone(stop_flag)),
             ) {

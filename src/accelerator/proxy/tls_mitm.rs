@@ -1,8 +1,7 @@
-//! TLS MITM reverse proxy handler, verified upstream SNI forwarding, decompression, and userscript injection.
+//! TLS MITM reverse proxy handler, upstream HTTP/SOCKS5 forwarding, decompression, and userscript injection.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,12 +20,10 @@ use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::accelerator::config::{
-    AccelerateRule, DEFAULT_STEAM_FRONT_DOMAIN, ProxyType, STEAM_FRONT_DOMAINS, normalize_host,
-};
+use crate::accelerator::config::{AccelerateRule, ProxyType, normalize_host};
+use crate::accelerator::upstream::connect_via_upstream;
 use crate::scripts::{self, GM_XHR_ENDPOINT, UserScript};
 
 use super::gm_xhr::handle_gm_xhr_request;
@@ -80,13 +77,11 @@ impl ServerCertVerifier for NoCertVerification {
 
 const POOL_IDLE_TTL: Duration = Duration::from_secs(45);
 const POOL_MAX_PER_KEY: usize = 4;
-const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PoolKey {
-    ip: IpAddr,
+    host: String,
     port: u16,
-    sni: String,
     ignore_cert: bool,
 }
 
@@ -95,9 +90,7 @@ struct PooledSender {
     last_used: Instant,
 }
 
-/// Lightweight HTTP/1.1 keep-alive connection pool for upstream TLS edge nodes.
-/// Reusing persistent TLS connections avoids per-subresource handshake bursts that
-/// trigger Akamai / Steam Workshop HTTP 429 rate-limiting.
+/// Lightweight HTTP/1.1 keep-alive connection pool for upstream TLS tunnels.
 pub(crate) struct UpstreamConnPool {
     idle: Mutex<HashMap<PoolKey, VecDeque<PooledSender>>>,
 }
@@ -143,18 +136,9 @@ impl UpstreamConnPool {
     }
 }
 
-#[derive(Clone)]
-struct UpstreamCandidate {
-    ip: IpAddr,
-    sni_domain: Option<String>,
-}
-
 struct UpstreamTarget<'a> {
     connector: &'a TlsConnector,
     ignore_cert: bool,
-    sni_override: Option<&'a str>,
-    connect_host: &'a str,
-    candidates: &'a [UpstreamCandidate],
     upstream_port: u16,
     host: &'a str,
 }
@@ -217,83 +201,7 @@ pub(super) async fn handle_https_request(
         }
     }
 
-    let connect_host = matched_rule
-        .as_ref()
-        .and_then(|r| r.forward_domain.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(host.as_str())
-        .to_string();
-
-    let forward_ip = matched_rule
-        .as_ref()
-        .and_then(|r| r.forward_ip.clone())
-        .filter(|s| !s.trim().is_empty());
-
-    let doh = Arc::clone(&state.doh);
-    let resolve_host = connect_host.clone();
-    let candidates = match tokio::task::spawn_blocking(move || {
-        let primary_ips = doh.resolve_ips(&resolve_host, forward_ip.as_deref())?;
-        let mut out: Vec<UpstreamCandidate> = primary_ips
-            .into_iter()
-            .map(|ip| UpstreamCandidate {
-                ip,
-                sni_domain: None,
-            })
-            .collect();
-
-        // When using the primary Steam Akamai edge host without a pinned IP, expand across
-        // verified Akamai Steam edge domains so 429 rotation and failover have diverse IPs.
-        if forward_ip.is_none() && resolve_host.eq_ignore_ascii_case(DEFAULT_STEAM_FRONT_DOMAIN) {
-            for &extra_domain in STEAM_FRONT_DOMAINS.iter().skip(1) {
-                if let Ok(extra) = doh.resolve_ips(extra_domain, None) {
-                    for ip in extra {
-                        if !out.iter().any(|c| c.ip == ip) {
-                            out.push(UpstreamCandidate {
-                                ip,
-                                sni_domain: Some(extra_domain.to_string()),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        // Keep non-rate-limited edge nodes ahead of recently 429'd nodes.
-        out.sort_by_key(|c| {
-            if doh.is_ip_rate_limited(c.ip) {
-                1u8
-            } else {
-                0u8
-            }
-        });
-        Ok::<Vec<UpstreamCandidate>, String>(out)
-    })
-    .await
-    {
-        Ok(Ok(ips)) if !ips.is_empty() => ips,
-        Ok(Ok(_)) => {
-            return plain_error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("DNS resolution failed: no candidate IPs for `{connect_host}`"),
-            );
-        }
-        Ok(Err(err)) => {
-            state.push_log("error", &host, "dns", &err);
-            return plain_error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("DNS resolution failed: {err}"),
-            );
-        }
-        Err(err) => {
-            return plain_error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("DNS task error: {err}"),
-            );
-        }
-    };
-
     let upstream_port = state.upstream_port_override.unwrap_or(443);
-    let sni_override = matched_rule.as_ref().and_then(|r| r.sni_override.clone());
     let ignore_cert = matched_rule
         .as_ref()
         .is_some_and(|r| r.ignore_ssl_cert_verification);
@@ -321,14 +229,11 @@ pub(super) async fn handle_https_request(
         }
     };
 
-    // Only strip conditional cache headers / downgrade Accept-Encoding on actual HTML document
-    // navigations so Workshop subresources (JS/CSS/images/XHR) keep full browser caching.
+    // Only strip conditional cache headers on actual HTML document navigations eligible for injection.
     let should_consider_inject = active_scripts
         .iter()
         .any(|s| s.enabled && scripts::url_matches_script(&full_url, s))
         && is_html_document_request(&parts.method, &pq, &parts.headers);
-
-    let is_idempotent = parts.method == Method::GET || parts.method == Method::HEAD;
 
     let out_req = match build_upstream_request(
         &parts.method,
@@ -336,7 +241,7 @@ pub(super) async fn handle_https_request(
         &parts.headers,
         &host,
         should_consider_inject,
-        req_bytes.clone(),
+        req_bytes,
     ) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -345,61 +250,15 @@ pub(super) async fn handle_https_request(
     let target = UpstreamTarget {
         connector,
         ignore_cert,
-        sni_override: sni_override.as_deref(),
-        connect_host: &connect_host,
-        candidates: &candidates,
         upstream_port,
         host: &host,
     };
 
-    let (mut upstream_resp, mut upstream_ip) =
+    let (upstream_resp, upstream_label) =
         match send_upstream_https_request(&state, &target, out_req).await {
             Ok(r) => r,
             Err(err_resp) => return err_resp,
         };
-
-    // If the edge node returned HTTP 429 on an idempotent GET/HEAD, mark it rate-limited and
-    // retry once on a different healthy edge node after a short backoff.
-    if upstream_resp.status() == StatusCode::TOO_MANY_REQUESTS {
-        state
-            .doh
-            .mark_ip_rate_limited(&connect_host, upstream_ip, RATE_LIMIT_COOLDOWN);
-        if is_idempotent {
-            let alt_candidates: Vec<UpstreamCandidate> = candidates
-                .iter()
-                .filter(|c| c.ip != upstream_ip)
-                .cloned()
-                .collect();
-            if !alt_candidates.is_empty()
-                && let Ok(retry_req) = build_upstream_request(
-                    &parts.method,
-                    &pq,
-                    &parts.headers,
-                    &host,
-                    should_consider_inject,
-                    req_bytes.clone(),
-                )
-            {
-                state.push_log(
-                    "warn",
-                    &host,
-                    "429-rotate",
-                    format!("HTTP 429 from {upstream_ip}, rotating to alternate Steam edge node"),
-                );
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let retry_target = UpstreamTarget {
-                    candidates: &alt_candidates,
-                    ..target
-                };
-                if let Ok((retry_resp, retry_ip)) =
-                    send_upstream_https_request(&state, &retry_target, retry_req).await
-                {
-                    upstream_resp = retry_resp;
-                    upstream_ip = retry_ip;
-                }
-            }
-        }
-    }
 
     let (resp_parts, resp_body) = upstream_resp.into_parts();
     if is_steam_community_host(&host) {
@@ -415,14 +274,6 @@ pub(super) async fn handle_https_request(
             );
         }
     };
-
-    // Detect Steam's soft HTML rate-limit error page (HTTP 200/429 with "too many requests")
-    // and demote the edge IP so subsequent requests rotate to a clean node.
-    if resp_parts.status == StatusCode::TOO_MANY_REQUESTS {
-        state
-            .doh
-            .mark_ip_rate_limited(&connect_host, upstream_ip, RATE_LIMIT_COOLDOWN);
-    }
 
     state
         .metrics
@@ -501,7 +352,12 @@ pub(super) async fn handle_https_request(
         "info",
         &host,
         "proxy",
-        format!("{} {} -> {}", resp_parts.status.as_u16(), pq, upstream_ip),
+        format!(
+            "{} {} -> {}",
+            resp_parts.status.as_u16(),
+            pq,
+            upstream_label
+        ),
     );
 
     build_final_response(
@@ -516,13 +372,11 @@ async fn send_upstream_https_request(
     state: &Arc<ProxyState>,
     target: &UpstreamTarget<'_>,
     out_req: Request<Full<Bytes>>,
-) -> Result<(Response<Incoming>, IpAddr), Response<Full<Bytes>>> {
+) -> Result<(Response<Incoming>, String), Response<Full<Bytes>>> {
     #[cfg(test)]
     if let Some(ref connector_fn) = state.test_upstream_connector {
-        let first = &target.candidates[0];
-        let sni = first.sni_domain.as_deref().or(target.sni_override);
-        let server_name = build_upstream_server_name(sni, target.connect_host, first.ip);
-        let stream = connector_fn(first.ip.to_string(), target.upstream_port);
+        let server_name = build_upstream_server_name(target.host)?;
+        let stream = connector_fn(target.host.to_string(), target.upstream_port);
         let resp = send_http1_over_tls(
             state,
             target.connector,
@@ -532,98 +386,66 @@ async fn send_upstream_https_request(
             out_req,
         )
         .await?;
-        return Ok((resp, first.ip));
+        return Ok((resp, "test-upstream".to_string()));
     }
 
-    // 1. Fast path: try reusing an idle keep-alive TLS connection from the pool.
-    let mut pending_req = out_req;
-    for candidate in target.candidates.iter().take(4) {
-        let sni = candidate.sni_domain.as_deref().or(target.sni_override);
-        let sni_key = sni.unwrap_or(target.connect_host).to_string();
-        let pool_key = PoolKey {
-            ip: candidate.ip,
-            port: target.upstream_port,
-            sni: sni_key,
-            ignore_cert: target.ignore_cert,
-        };
-        if let Some(mut sender) = state.upstream_pool.take(&pool_key)
-            && sender.ready().await.is_ok()
-        {
-            match sender.try_send_request(pending_req).await {
-                Ok(resp) => {
-                    state.doh.promote_ip(target.connect_host, candidate.ip);
-                    state.upstream_pool.put(pool_key, sender);
-                    return Ok((resp, candidate.ip));
-                }
-                Err(mut err) => {
-                    if let Some(recovered) = err.take_message() {
-                        // Request was not sent yet; recover it and fall back to fresh connection.
-                        pending_req = recovered;
-                    } else {
-                        return Err(plain_error_response(
-                            StatusCode::BAD_GATEWAY,
-                            &format!(
-                                "Upstream pooled connection closed unexpectedly: {}",
-                                err.error()
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Cold path: open a fresh TCP + TLS connection and return its sender to the pool.
-    let mut connected: Option<(TcpStream, &UpstreamCandidate)> = None;
-    let mut last_err = String::new();
-    let mut saw_timeout = false;
-
-    for candidate in target.candidates.iter().take(4) {
-        let ip = candidate.ip;
-        match tokio::time::timeout(
-            UPSTREAM_CONNECT_TIMEOUT,
-            TcpStream::connect(std::net::SocketAddr::new(ip, target.upstream_port)),
-        )
-        .await
-        {
-            Ok(Ok(tcp)) => {
-                let _ = tcp.set_nodelay(true);
-                state.doh.promote_ip(target.connect_host, ip);
-                connected = Some((tcp, candidate));
-                break;
-            }
-            Ok(Err(err)) => {
-                state.doh.demote_ip(target.connect_host, ip);
-                last_err = format!("{ip}:{} -> {err}", target.upstream_port);
-            }
-            Err(_) => {
-                state.doh.demote_ip(target.connect_host, ip);
-                saw_timeout = true;
-                last_err = format!("Connect timeout to {ip}:{}", target.upstream_port);
-            }
-        }
-    }
-
-    let Some((tcp, chosen)) = connected else {
-        state.push_log(
-            "error",
-            target.host,
-            if saw_timeout { "timeout" } else { "connect" },
-            &last_err,
-        );
+    let Some(ref upstream_proxy) = state.upstream_proxy else {
         return Err(plain_error_response(
-            if saw_timeout {
-                StatusCode::GATEWAY_TIMEOUT
-            } else {
-                StatusCode::BAD_GATEWAY
-            },
-            &format!("Upstream connect failed ({last_err})"),
+            StatusCode::BAD_GATEWAY,
+            "未配置上游 HTTP/SOCKS5 代理，请先在「设置 → Steam 代理」中填写可用代理地址",
         ));
     };
 
-    let sni = chosen.sni_domain.as_deref().or(target.sni_override);
-    let sni_key = sni.unwrap_or(target.connect_host).to_string();
-    let server_name = build_upstream_server_name(sni, target.connect_host, chosen.ip);
+    let upstream_label = upstream_proxy.display_redacted();
+    let pool_key = PoolKey {
+        host: target.host.to_string(),
+        port: target.upstream_port,
+        ignore_cert: target.ignore_cert,
+    };
+
+    // 1. Fast path: try reusing an idle keep-alive TLS connection from the pool.
+    let mut pending_req = out_req;
+    if let Some(mut sender) = state.upstream_pool.take(&pool_key)
+        && sender.ready().await.is_ok()
+    {
+        match sender.try_send_request(pending_req).await {
+            Ok(resp) => {
+                state.upstream_pool.put(pool_key, sender);
+                return Ok((resp, upstream_label));
+            }
+            Err(mut err) => {
+                if let Some(recovered) = err.take_message() {
+                    pending_req = recovered;
+                } else {
+                    return Err(plain_error_response(
+                        StatusCode::BAD_GATEWAY,
+                        &format!(
+                            "Upstream pooled connection closed unexpectedly: {}",
+                            err.error()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. Cold path: open a fresh TCP tunnel via the user-configured HTTP/SOCKS5 upstream proxy.
+    let tcp = match connect_via_upstream(
+        upstream_proxy,
+        target.host,
+        target.upstream_port,
+        UPSTREAM_CONNECT_TIMEOUT,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            state.push_log("error", target.host, "upstream-proxy", &err);
+            return Err(plain_error_response(StatusCode::BAD_GATEWAY, &err));
+        }
+    };
+
+    let server_name = build_upstream_server_name(target.host)?;
     let (resp, sender) = send_http1_over_tls_pooled(
         state,
         target.connector,
@@ -633,14 +455,8 @@ async fn send_upstream_https_request(
         pending_req,
     )
     .await?;
-    let pool_key = PoolKey {
-        ip: chosen.ip,
-        port: target.upstream_port,
-        sni: sni_key,
-        ignore_cert: target.ignore_cert,
-    };
     state.upstream_pool.put(pool_key, sender);
-    Ok((resp, chosen.ip))
+    Ok((resp, upstream_label))
 }
 
 async fn send_http1_over_tls_pooled<IO>(
@@ -811,23 +627,13 @@ fn build_final_response(
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
 
-fn build_upstream_server_name(
-    sni_override: Option<&str>,
-    connect_host: &str,
-    upstream_ip: IpAddr,
-) -> ServerName<'static> {
-    if let Some(sni) = sni_override {
-        let trimmed = sni.trim();
-        if trimmed.is_empty() {
-            return ServerName::IpAddress(upstream_ip.into());
-        }
-        if let Ok(sn) = ServerName::try_from(trimmed.to_string()) {
-            return sn;
-        }
-    }
-
-    ServerName::try_from(connect_host.to_string())
-        .unwrap_or_else(|_| ServerName::IpAddress(upstream_ip.into()))
+fn build_upstream_server_name(host: &str) -> Result<ServerName<'static>, Response<Full<Bytes>>> {
+    ServerName::try_from(host.to_string()).map_err(|_| {
+        plain_error_response(
+            StatusCode::BAD_REQUEST,
+            &format!("Invalid TLS server name `{host}`"),
+        )
+    })
 }
 
 pub(crate) fn decompress_body(raw: &[u8], content_encoding: &str) -> Result<Vec<u8>, String> {
@@ -920,13 +726,13 @@ fn build_upstream_request(
         }
         if should_consider_inject && *name == header::ACCEPT_ENCODING {
             has_accept_encoding = true;
-            out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
+            out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate, br");
             continue;
         }
         out_builder = out_builder.header(name, val);
     }
     if should_consider_inject && !has_accept_encoding {
-        out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate");
+        out_builder = out_builder.header(header::ACCEPT_ENCODING, "gzip, deflate, br");
     }
     if !has_host && let Ok(hv) = HeaderValue::from_str(host) {
         out_builder = out_builder.header(header::HOST, hv);

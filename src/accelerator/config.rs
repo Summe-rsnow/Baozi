@@ -94,12 +94,14 @@ impl AccelerateRule {
     }
 }
 
-/// Top-level persisted configuration for the Steam-only accelerator.
+/// Top-level persisted configuration for the Steam-only proxy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AcceleratorConfig {
     pub mode: ProxyMode,
     pub system_proxy_port: u16,
-    pub doh_url: String,
+    /// User-configured upstream HTTP or SOCKS5 proxy (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:7890`).
+    pub upstream_proxy: String,
     pub enable_http80_redirect: bool,
     pub enable_script_injection: bool,
     pub auto_start_on_launch: bool,
@@ -112,25 +114,13 @@ impl Default for AcceleratorConfig {
     }
 }
 
-/// Built-in Akamai Steam edge fronting host used by default Steam rules (matching Watt Toolkit),
-/// plus secondary fallback edge hosts tried automatically for load balancing and 429 rotation.
-pub const DEFAULT_STEAM_FRONT_DOMAIN: &str = "steamstore-a.akamaihd.net";
-pub const FALLBACK_STEAM_FRONT_DOMAIN: &str = "steambroadcast.akamaized.net";
-pub const STEAM_FRONT_DOMAINS: &[&str] = &[
-    DEFAULT_STEAM_FRONT_DOMAIN,
-    "steamcdn-a.akamaihd.net",
-    FALLBACK_STEAM_FRONT_DOMAIN,
-    "steamuserimages-a.akamaihd.net",
-];
-
 impl AcceleratorConfig {
     /// Returns the default Steam-only preset covering all 6 Steam sub-groups.
     pub fn default_steam_preset() -> Self {
-        let front = Some(DEFAULT_STEAM_FRONT_DOMAIN.to_string());
         Self {
             mode: ProxyMode::Hosts443,
             system_proxy_port: 26501,
-            doh_url: "https://dns.alidns.com/dns-query".to_string(),
+            upstream_proxy: String::new(),
             enable_http80_redirect: true,
             enable_script_injection: true,
             auto_start_on_launch: false,
@@ -147,10 +137,10 @@ impl AcceleratorConfig {
                         "community.akamai.steamstatic.com".into(),
                         "community.fastly.steamstatic.com".into(),
                     ],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front.clone(),
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
@@ -168,10 +158,10 @@ impl AcceleratorConfig {
                         "help.steampowered.com".into(),
                         "api.steampowered.com".into(),
                     ],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front.clone(),
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
@@ -183,10 +173,10 @@ impl AcceleratorConfig {
                         "login.steampowered.com".into(),
                         "api.steampowered.com".into(),
                     ],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front.clone(),
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
@@ -207,10 +197,10 @@ impl AcceleratorConfig {
                         "clan.fastly.steamstatic.com".into(),
                         "steamusercontent.com".into(),
                     ],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front.clone(),
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
@@ -219,10 +209,10 @@ impl AcceleratorConfig {
                     name: SteamGroupId::Chat.label_zh().to_string(),
                     enabled: true,
                     match_domains: vec!["steam-chat.com".into()],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front.clone(),
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
                 AccelerateRule {
@@ -236,10 +226,10 @@ impl AcceleratorConfig {
                         "client-update.fastly.steamstatic.com".into(),
                         "steamusercontent.com".into(),
                     ],
-                    forward_domain: front.clone(),
+                    forward_domain: None,
                     forward_ip: None,
                     proxy_type: ProxyType::ReverseProxy,
-                    sni_override: front,
+                    sni_override: None,
                     ignore_ssl_cert_verification: false,
                 },
             ],
@@ -296,9 +286,7 @@ impl AcceleratorConfig {
         if cfg.system_proxy_port == 0 {
             return Err("Invalid system_proxy_port: must be between 1 and 65535".to_string());
         }
-        if cfg.doh_url.trim().is_empty() {
-            return Err("Invalid doh_url: must not be empty".to_string());
-        }
+        super::upstream::UpstreamProxy::parse(&cfg.upstream_proxy)?;
         Ok(cfg)
     }
 }

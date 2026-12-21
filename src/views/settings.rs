@@ -7,7 +7,7 @@ use bento::ui::settings::{close_behavior_selector, setting_row};
 use bento::ui::shortcut_recorder_button;
 use nsh_core::prelude::*;
 
-use crate::accelerator::CertStatus;
+use crate::accelerator::{CertStatus, ProxyMode, SteamGroupId};
 use crate::farming::FarmingStrategy;
 use crate::store;
 use crate::ui::{
@@ -25,7 +25,7 @@ pub fn settings_view() -> impl IntoElement {
 
     let steam_path_draft = signal(init_steam_path);
     let port_draft = signal(init_accel.system_proxy_port.to_string());
-    let doh_draft = signal(init_accel.doh_url);
+    let upstream_proxy_draft = signal(init_accel.upstream_proxy);
     let http80_draft = signal(init_accel.enable_http80_redirect);
     let accel_autostart_draft = signal(init_accel.auto_start_on_launch);
     let farming_strategy_draft = signal(init_farming.strategy);
@@ -47,7 +47,7 @@ pub fn settings_view() -> impl IntoElement {
                 .child(view().w_full().max_w(px(780.0)).child(page_banner(
                     icons::SETTINGS,
                     "设置",
-                    "通用启动行为、Steam 安装路径与代理高级参数",
+                    "通用启动行为、Steam 上游代理与原生挂卡配置",
                     view(),
                 ))),
         )
@@ -77,7 +77,7 @@ pub fn settings_view() -> impl IntoElement {
                             .child(divider())
                             .child(setting_row(
                                 "点击关闭按钮时",
-                                "默认最小化到托盘以保持加速与挂卡运行",
+                                "默认最小化到托盘以保持代理与挂卡运行",
                                 close_behavior_selector(
                                     store::close_behavior,
                                     store::set_close_behavior,
@@ -85,18 +85,18 @@ pub fn settings_view() -> impl IntoElement {
                             ))
                             .child(divider())
                             .child(setting_row(
-                                "启动时自动开启 Steam 加速",
-                                "打开 Baozi 后自动按上次模式启动加速",
+                                "启动时自动开启 Steam 代理",
+                                "已配置上游代理地址时，打开 Baozi 自动按上次模式启动 Steam 代理",
                                 toggle_switch(
                                     move || accel_autostart_draft.get(),
-                                    "启动时自动开启 Steam 加速",
+                                    "启动时自动开启 Steam 代理",
                                     None,
                                     move |next| {
                                         accel_autostart_draft.set(next);
                                         let cfg = store::accel_config();
                                         let _ = store::update_accel_advanced_settings(
                                             cfg.system_proxy_port,
-                                            cfg.doh_url,
+                                            cfg.upstream_proxy,
                                             cfg.enable_http80_redirect,
                                             next,
                                         );
@@ -132,7 +132,7 @@ pub fn settings_view() -> impl IntoElement {
                     ))
                     .child(settings_keymap_section())
                     .child(section_card(
-                        "Steam 与代理高级设置",
+                        "Steam 代理设置",
                         action_sm(ButtonKind::Primary, "保存代理设置", move || {
                             let port = match port_draft.get_untracked().trim().parse::<u16>() {
                                 Ok(p) if p > 0 => p,
@@ -144,7 +144,7 @@ pub fn settings_view() -> impl IntoElement {
                             };
                             if let Err(err) = store::update_accel_advanced_settings(
                                 port,
-                                doh_draft.get_untracked(),
+                                upstream_proxy_draft.get_untracked(),
                                 http80_draft.get_untracked(),
                                 accel_autostart_draft.get_untracked(),
                             ) {
@@ -154,6 +154,105 @@ pub fn settings_view() -> impl IntoElement {
                         view()
                             .w_full()
                             .gap_3()
+                            .child(setting_row(
+                                "Steam 定向代理服务",
+                                "开启后仅将 Steam 流量转发至下方自定义上游代理，支持脚本注入与挂卡会话捕获",
+                                view()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(status_badge(
+                                        move || {
+                                            if store::is_accel_running() {
+                                                "运行中"
+                                            } else {
+                                                "未启动"
+                                            }
+                                        },
+                                        move || {
+                                            if store::is_accel_running() {
+                                                ValueTone::Ok
+                                            } else {
+                                                ValueTone::Neutral
+                                            }
+                                        },
+                                    ))
+                                    .child(action_sm(
+                                        ButtonKind::Secondary,
+                                        move || {
+                                            if store::is_accel_running() {
+                                                "停止代理"
+                                            } else {
+                                                "启动代理"
+                                            }
+                                        },
+                                        move || {
+                                            if !store::is_accel_running() {
+                                                let draft =
+                                                    upstream_proxy_draft.get_untracked();
+                                                let cfg = store::accel_config();
+                                                if draft.trim() != cfg.upstream_proxy.trim()
+                                                    && let Err(err) =
+                                                        store::update_accel_advanced_settings(
+                                                            cfg.system_proxy_port,
+                                                            draft,
+                                                            http80_draft.get_untracked(),
+                                                            accel_autostart_draft.get_untracked(),
+                                                        )
+                                                {
+                                                    store::notices().notify_bad(err);
+                                                    return;
+                                                }
+                                            }
+                                            store::toggle_accelerator();
+                                        },
+                                    )),
+                            ))
+                            .child(divider())
+                            .child(setting_row(
+                                "自定义上游代理（HTTP / SOCKS5）",
+                                "让 Steam 流量通过此代理访问，代理可用性由用户自行保证",
+                                text_field(
+                                    move || upstream_proxy_draft.get(),
+                                    "http://127.0.0.1:7890 或 socks5://127.0.0.1:7890",
+                                    move |v| upstream_proxy_draft.set(v.to_owned()),
+                                )
+                                .w(px(280.0)),
+                            ))
+                            .child(divider())
+                            .child(setting_row(
+                                "代理接入模式",
+                                "Hosts 模式拦截 443 端口（无感）；系统代理模式无需管理员权限",
+                                segmented_text_group()
+                                    .child(segmented_text_item(
+                                        move || store::proxy_mode() == ProxyMode::Hosts443,
+                                        "Hosts 模式",
+                                        || store::set_proxy_mode(ProxyMode::Hosts443),
+                                    ))
+                                    .child(segmented_text_item(
+                                        move || store::proxy_mode() == ProxyMode::SystemProxy,
+                                        "系统代理模式",
+                                        || store::set_proxy_mode(ProxyMode::SystemProxy),
+                                    )),
+                            ))
+                            .child(divider())
+                            .child(setting_row(
+                                "代理生效范围",
+                                "选择需要走上游代理的 Steam 域名分组",
+                                view().flex_row().flex_wrap().gap_1p5().children(
+                                    SteamGroupId::all().iter().copied().map(|group| {
+                                        let label = group.label_zh();
+                                        toggle_switch(
+                                            move || store::is_steam_group_enabled(group),
+                                            label,
+                                            Some(label),
+                                            move |next| store::toggle_steam_group(group, next),
+                                        )
+                                    }),
+                                ),
+                            ))
+                            .child(divider())
                             .child(setting_row(
                                 "自定义 Steam 安装路径",
                                 "留空则自动通过注册表与常见目录探测本地 Steam",
@@ -191,17 +290,6 @@ pub fn settings_view() -> impl IntoElement {
                                 )
                                 .tabular_nums()
                                 .w(px(120.0)),
-                            ))
-                            .child(divider())
-                            .child(setting_row(
-                                "DoH 上游解析地址",
-                                "用于绕过本地 DNS 污染解析 Steam 上游 IP",
-                                text_field(
-                                    move || doh_draft.get(),
-                                    "https://dns.alidns.com/dns-query",
-                                    move |v| doh_draft.set(v.to_owned()),
-                                )
-                                .w(px(260.0)),
                             ))
                             .child(divider())
                             .child(setting_row(

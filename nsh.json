@@ -1,8 +1,8 @@
 {
   "name": "Baozi",
   "id": "com.xcmm.baozi",
-  "version": "1.3.1",
-  "build": 8,
+  "version": "1.4.0",
+  "build": 9,
   "singleInstance": true,
   "icon": "assets/icon.png",
   "appearance": "system",

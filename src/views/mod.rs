@@ -1,18 +1,15 @@
 //! Feature views for Baozi:
-//! - [`accelerator_view`]: Steam service accordion accelerator
 //! - [`accounts_view`]: Portrait avatar Steam account grid (drag-to-reorder)
 //! - [`scripts_view`]: Clean grouped Steam userscript list
 //! - [`farming_view`]: Native local Steam card farming (zero ASF / .NET dependency)
-//! - [`settings_view`]: General, proxy, Steam, and About preferences
+//! - [`settings_view`]: General, Steam upstream proxy, farming, and About preferences
 
-pub mod accelerator;
 pub mod accounts;
 pub mod extensions;
 pub mod farming;
 pub mod scripts;
 pub mod settings;
 
-pub use accelerator::accelerator_view;
 pub use accounts::accounts_view;
 pub use extensions::extensions_view;
 pub use farming::farming_view;

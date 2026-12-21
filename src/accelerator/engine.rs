@@ -99,11 +99,19 @@ impl AcceleratorEngine {
         }
     }
 
-    /// Starts the accelerator in the mode configured by `config` with the given `scripts`.
+    /// Starts the local Steam proxy in the mode configured by `config` with the given `scripts`.
+    /// Requires a valid user-configured HTTP/SOCKS5 `upstream_proxy`.
     /// Stops any existing session first and rolls back Hosts/SystemProxy on startup errors.
     pub fn start(&self, config: AcceleratorConfig, scripts: Vec<UserScript>) -> Result<(), String> {
         self.stop()?;
         self.inner.metrics.reset();
+
+        if super::upstream::UpstreamProxy::parse(&config.upstream_proxy)?.is_none() {
+            return Err(
+                "请先在「设置 → Steam 代理」中填写可用的 HTTP / SOCKS5 上游代理地址（如 http://127.0.0.1:7890）"
+                    .to_string(),
+            );
+        }
 
         let ca = Arc::new(CertificateAuthority::load_or_generate(&cert_dir())?);
         let cert_resolver = Arc::new(DynamicCertResolver::new(ca));
@@ -130,7 +138,9 @@ impl AcceleratorEngine {
             ProxyMode::Hosts443 => {
                 let domains = config.enabled_domains();
                 if domains.is_empty() {
-                    return Err("没有已启用的 Steam 加速域名，请至少开启一个加速分组".to_string());
+                    return Err(
+                        "没有已启用的 Steam 代理域名，请至少开启一个 Steam 分组".to_string()
+                    );
                 }
 
                 let https_addr: SocketAddr = ([127, 0, 0, 1], 443).into();

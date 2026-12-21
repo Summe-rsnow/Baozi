@@ -4,7 +4,7 @@ use bento::shell::open_directory;
 use nsh_core::prelude::*;
 
 use crate::accelerator::{
-    ProxyMode, SteamGroupId, cert_dir, cleanup_stale_hosts_on_startup,
+    ProxyMode, SteamGroupId, UpstreamProxy, cert_dir, cleanup_stale_hosts_on_startup,
     restore_system_hosts_permissions,
 };
 
@@ -45,8 +45,8 @@ pub fn start_accelerator() {
         accel_busy_sig().set(AccelBusyState(false));
         poll_proxy_snapshot();
         match res {
-            Ok(()) => notices().notify_ok("Steam 加速已启动"),
-            Err(err) => notices().notify_bad(format!("启动加速失败：{err}")),
+            Ok(()) => notices().notify_ok("Steam 代理已启动"),
+            Err(err) => notices().notify_bad(format!("启动代理失败：{err}")),
         }
     });
 }
@@ -65,8 +65,8 @@ pub fn stop_accelerator() {
         accel_busy_sig().set(AccelBusyState(false));
         poll_proxy_snapshot();
         match res {
-            Ok(()) => notices().notify_info("Steam 加速已停止，网络配置已恢复"),
-            Err(err) => notices().notify_bad(format!("停止加速时出现异常：{err}")),
+            Ok(()) => notices().notify_info("Steam 代理已停止，网络配置已恢复"),
+            Err(err) => notices().notify_bad(format!("停止代理时出现异常：{err}")),
         }
     });
 }
@@ -80,7 +80,7 @@ pub fn set_proxy_mode(mode: ProxyMode) {
         ProxyMode::SystemProxy => "系统代理模式",
     };
     if was_running {
-        notices().notify_info(format!("已切换至{label}，重启加速后生效"));
+        notices().notify_info(format!("已切换至{label}，重启代理后生效"));
     } else {
         notices().notify_info(format!("已切换至{label}"));
     }
@@ -196,24 +196,23 @@ pub fn restore_hosts_permissions_manual() {
 
 pub fn update_accel_advanced_settings(
     port: u16,
-    doh_url: String,
+    upstream_proxy: String,
     enable_http80_redirect: bool,
     auto_start_on_launch: bool,
 ) -> Result<(), String> {
     if port == 0 {
         return Err("系统代理端口必须位于 1 - 65535 之间".to_owned());
     }
-    let trimmed_doh = doh_url.trim().to_owned();
-    if trimmed_doh.is_empty() {
-        return Err("DoH 解析地址不能为空".to_owned());
-    }
+    let trimmed_proxy = upstream_proxy.trim().to_owned();
+    UpstreamProxy::parse(&trimmed_proxy)?;
     accel_config_sig().update(|c| {
         c.0.system_proxy_port = port;
-        c.0.doh_url = trimmed_doh;
+        c.0.upstream_proxy = trimmed_proxy;
         c.0.enable_http80_redirect = enable_http80_redirect;
         c.0.auto_start_on_launch = auto_start_on_launch;
     });
+    super::farming::sync_farmer_config();
     persist_prefs();
-    notices().notify_ok("已保存 Steam 代理高级设置");
+    notices().notify_ok("已保存 Steam 代理设置");
     Ok(())
 }

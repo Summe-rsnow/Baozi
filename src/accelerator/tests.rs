@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::Write;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,7 +33,7 @@ fn unique_temp_dir(label: &str) -> std::path::PathBuf {
 fn steam_preset_enables_tls_verification_and_json_roundtrips() {
     let cfg = AcceleratorConfig::default_steam_preset();
     assert_eq!(cfg.system_proxy_port, 26501);
-    assert_eq!(cfg.doh_url, "https://dns.alidns.com/dns-query");
+    assert!(cfg.upstream_proxy.is_empty());
     assert_eq!(cfg.rules.len(), 6);
 
     for rule in &cfg.rules {
@@ -169,25 +168,13 @@ fn ca_and_dynamic_leaf_certs_validate_and_evict_lru() {
 }
 
 #[test]
-fn doh_json_parser_and_override_work() {
-    let sample = r#"{
-        "Status": 0,
-        "Answer": [
-            { "name": "store.steampowered.com.", "type": 5, "TTL": 300, "data": "edge.akamai.net." },
-            { "name": "edge.akamai.net.", "type": 1, "TTL": 120, "data": "23.45.67.89" }
-        ]
-    }"#;
-    let (ips, ttl) = doh::parse_doh_json(sample).expect("parse doh json");
-    assert_eq!(ips, vec!["23.45.67.89".parse::<IpAddr>().unwrap()]);
-    assert_eq!(ttl, 120);
-
-    let resolver = DohResolver::new("https://dns.alidns.com/dns-query");
-    assert_eq!(
-        resolver
-            .resolve_ip("store.steampowered.com", Some("1.2.3.4"))
-            .unwrap(),
-        "1.2.3.4".parse::<IpAddr>().unwrap()
-    );
+fn engine_requires_configured_upstream_proxy_before_starting() {
+    let engine = AcceleratorEngine::new();
+    let cfg = AcceleratorConfig::default_steam_preset();
+    let err = engine
+        .start(cfg, Vec::new())
+        .expect_err("starting without upstream proxy must fail with clear guidance");
+    assert!(err.contains("上游代理"), "unexpected error: {err}");
 }
 
 #[test]
@@ -675,30 +662,6 @@ fn decompresses_gzip_deflate_and_brotli_bodies() {
         br.write_all(payload).unwrap();
     }
     assert_eq!(proxy::decompress_body(&br_buf, "br").unwrap(), payload);
-}
-
-#[test]
-fn doh_rate_limit_cooldown_deprioritizes_429_ip() {
-    let doh = DohResolver::new("https://dns.alidns.com/dns-query");
-    let ip1: std::net::IpAddr = "23.1.17.10".parse().unwrap();
-    let ip2: std::net::IpAddr = "23.1.17.20".parse().unwrap();
-    doh.insert_cache("steamstore-a.akamaihd.net", vec![ip1, ip2], 120);
-
-    assert_eq!(
-        doh.resolve_ips("steamstore-a.akamaihd.net", None).unwrap(),
-        vec![ip1, ip2]
-    );
-    doh.mark_ip_rate_limited(
-        "steamstore-a.akamaihd.net",
-        ip1,
-        std::time::Duration::from_secs(60),
-    );
-    assert!(doh.is_ip_rate_limited(ip1));
-    assert!(!doh.is_ip_rate_limited(ip2));
-    assert_eq!(
-        doh.resolve_ips("steamstore-a.akamaihd.net", None).unwrap(),
-        vec![ip2, ip1]
-    );
 }
 
 #[test]

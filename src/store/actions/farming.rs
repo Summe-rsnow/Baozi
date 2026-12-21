@@ -20,9 +20,9 @@ const STEAM_BADGES_SYNC_URL: &str = "https://steamcommunity.com/my/badges/";
 pub(super) fn sync_farmer_config() {
     let settings = farming_settings_sig().get_untracked().0;
     let steam_dir = steam_env_sig().get_untracked().0.steam_path;
-    let doh_url = accel_config_sig().get_untracked().0.doh_url;
+    let upstream_proxy = accel_config_sig().get_untracked().0.upstream_proxy;
     let farmer = ensure_farmer();
-    farmer.sync_config(settings, steam_dir, doh_url);
+    farmer.sync_config(settings, steam_dir, upstream_proxy);
     farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
 }
 

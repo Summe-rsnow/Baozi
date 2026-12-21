@@ -396,7 +396,7 @@ pub fn load(test_mode: bool) {
     farmer.sync_config(
         prefs.farming_settings.clone(),
         None,
-        accel_cfg.doh_url.clone(),
+        accel_cfg.upstream_proxy.clone(),
     );
     farming_snapshot_sig().set(FarmingSnapshotState(farmer.snapshot()));
 
@@ -431,7 +431,7 @@ pub fn load(test_mode: bool) {
     refresh_cert_status();
     refresh_steam_accounts();
 
-    if accel_cfg.auto_start_on_launch {
+    if accel_cfg.auto_start_on_launch && !accel_cfg.upstream_proxy.trim().is_empty() {
         start_accelerator();
     }
     if prefs.farming_settings.auto_start_on_launch {

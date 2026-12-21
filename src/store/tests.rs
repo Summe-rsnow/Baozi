@@ -83,14 +83,10 @@ fn migrate_builtin_accel_rules_enables_tls_verification_and_preserves_toggles() 
     assert!(!cfg.rules[0].enabled);
     assert!(!cfg.rules[0].ignore_ssl_cert_verification);
     assert!(!cfg.rules[1].ignore_ssl_cert_verification);
-    assert_eq!(
-        cfg.rules[0].forward_domain.as_deref(),
-        Some(crate::accelerator::config::DEFAULT_STEAM_FRONT_DOMAIN)
-    );
-    assert_eq!(
-        cfg.rules[1].forward_domain.as_deref(),
-        Some(crate::accelerator::config::DEFAULT_STEAM_FRONT_DOMAIN)
-    );
+    assert_eq!(cfg.rules[0].forward_domain, None);
+    assert_eq!(cfg.rules[1].forward_domain, None);
+    assert_eq!(cfg.rules[0].sni_override, None);
+    assert_eq!(cfg.rules[1].sni_override, None);
 }
 
 #[test]

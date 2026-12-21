@@ -1,8 +1,8 @@
-//! Steam-only dual-mode network accelerator (`Hosts443` TLS reverse proxy & `SystemProxy` MITM proxy).
+//! Steam-only dual-mode local proxy (`Hosts443` TLS reverse proxy & `SystemProxy` MITM proxy)
+//! forwarding traffic through a user-configured HTTP/SOCKS5 upstream proxy.
 
 pub mod cert;
 pub mod config;
-pub mod doh;
 pub mod elevate;
 mod engine;
 pub mod hosts;
@@ -11,6 +11,7 @@ mod stats;
 pub mod sysproxy;
 #[cfg(test)]
 mod tests;
+pub mod upstream;
 
 pub use cert::{
     CertStatus, CertificateAuthority, DynamicCertResolver, ROOT_CA_CERT_FILENAME,
@@ -18,7 +19,6 @@ pub use cert::{
     install_ca_windows, uninstall_ca_windows,
 };
 pub use config::{AccelerateRule, AcceleratorConfig, ProxyMode, ProxyType, SteamGroupId};
-pub use doh::DohResolver;
 pub use elevate::run_elevated_helper;
 pub use engine::AcceleratorEngine;
 pub use hosts::{
@@ -30,3 +30,4 @@ pub use stats::{ProxyLogEntry, ProxyStats};
 pub use sysproxy::{
     SystemProxySnapshot, enable_system_proxy, restore_system_proxy, snapshot_system_proxy,
 };
+pub use upstream::{UpstreamProxy, UpstreamProxyScheme, connect_via_upstream};

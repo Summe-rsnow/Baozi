@@ -20,7 +20,7 @@ use crate::scripts::UserScript;
 
 use super::cert::DynamicCertResolver;
 use super::config::{AcceleratorConfig, ProxyMode, normalize_host};
-use super::doh::DohResolver;
+use super::upstream::UpstreamProxy;
 use super::{ProxyLogEntry, ProxyStats};
 
 pub(crate) use server::{run_hosts443_server, run_system_proxy_server};
@@ -87,7 +87,7 @@ pub(crate) struct ProxyState {
     pub verified_connector: TlsConnector,
     pub insecure_connector: TlsConnector,
     pub upstream_pool: Arc<tls_mitm::UpstreamConnPool>,
-    pub doh: Arc<DohResolver>,
+    pub upstream_proxy: Option<UpstreamProxy>,
     pub metrics: Arc<ProxyMetrics>,
     pub logs: Arc<Mutex<VecDeque<ProxyLogEntry>>>,
     /// Passively captured `(steamLoginSecure, sessionid)` from `steamcommunity.com` requests
@@ -152,7 +152,7 @@ impl ProxyState {
             .with_custom_certificate_verifier(Arc::new(tls_mitm::NoCertVerification))
             .with_no_client_auth();
 
-        let doh = Arc::new(DohResolver::new(config.doh_url.clone()));
+        let upstream_proxy = UpstreamProxy::parse(&config.upstream_proxy)?;
         let gm_xhr_token = generate_session_token()?;
 
         let script_injection_enabled = Arc::new(AtomicBool::new(config.enable_script_injection));
@@ -168,7 +168,7 @@ impl ProxyState {
             verified_connector: TlsConnector::from(Arc::new(verified_cfg)),
             insecure_connector: TlsConnector::from(Arc::new(insecure_cfg)),
             upstream_pool: Arc::new(tls_mitm::UpstreamConnPool::new()),
-            doh,
+            upstream_proxy,
             metrics,
             logs,
             captured_steam_session: Arc::new(Mutex::new(None)),

@@ -1,8 +1,7 @@
-//! Akamai-fronted HTTPS fetcher for Steam Community Badges pages.
+//! HTTPS fetcher for Steam Community Badges pages (via user-configured HTTP/SOCKS5 upstream proxy or direct).
 
 use std::future::Future;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -17,8 +16,7 @@ use rustls_pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::accelerator::config::STEAM_FRONT_DOMAINS;
-use crate::accelerator::doh::DohResolver;
+use crate::accelerator::upstream::{UpstreamProxy, connect_via_upstream};
 
 use super::parser::{parse_badges_html, parse_gamecard_html};
 use super::{BadgeScanResult, GameCardPageParsed, SCAN_CANCELLED_ERR, SteamWebSession};
@@ -63,34 +61,33 @@ async fn run_cancellable<T>(
 /// Fetches all pages of the authenticated user's Steam Badges and returns games with card drops > 0.
 pub fn fetch_card_drop_games(
     session: &SteamWebSession,
-    doh_url: &str,
+    upstream_proxy: &str,
 ) -> Result<BadgeScanResult, String> {
-    fetch_card_drop_games_cancellable(session, doh_url, None)
+    fetch_card_drop_games_cancellable(session, upstream_proxy, None)
 }
 
 /// Cancellable variant of [`fetch_card_drop_games`] with strict per-phase and total deadlines.
 /// Never returns a truncated game list if a subsequent badge page fails to load.
 pub fn fetch_card_drop_games_cancellable(
     session: &SteamWebSession,
-    doh_url: &str,
+    upstream_proxy: &str,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<BadgeScanResult, String> {
     if !session.is_configured() {
         return Err(
-            "尚未配置 Steam 会话（steamLoginSecure），请先通过加速自动捕获或手动粘贴".to_string(),
+            "尚未配置 Steam 会话（steamLoginSecure），请先通过代理自动捕获或手动粘贴".to_string(),
         );
     }
     if is_cancelled(cancel.as_deref()) {
         return Err(SCAN_CANCELLED_ERR.to_string());
     }
 
+    let proxy = UpstreamProxy::parse(upstream_proxy)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("初始化网络运行时失败：{e}"))?;
 
-    let doh = DohResolver::new(doh_url);
-    let ips = resolve_front_ips(&doh, cancel.as_deref())?;
     let connector = build_tls_connector()?;
     let cookie = session.cookie_header();
 
@@ -105,7 +102,7 @@ pub fn fetch_card_drop_games_cancellable(
         let cancel_ref = cancel.as_deref();
         let first_url = format!("{base_path}?l=english&p=1");
         let (resolved_base, first_html) = fetch_badges_page_following_redirects(
-            &ips,
+            proxy.as_ref(),
             &connector,
             &first_url,
             &cookie,
@@ -147,7 +144,7 @@ pub fn fetch_card_drop_games_cancellable(
             }
             let page_path = format!("{resolved_base}?l=english&p={page}");
             let mut attempt_result = fetch_badges_page_following_redirects(
-                &ips,
+                proxy.as_ref(),
                 &connector,
                 &page_path,
                 &cookie,
@@ -170,7 +167,7 @@ pub fn fetch_card_drop_games_cancellable(
                     return Err(SCAN_CANCELLED_ERR.to_string());
                 }
                 attempt_result = fetch_badges_page_following_redirects(
-                    &ips,
+                    proxy.as_ref(),
                     &connector,
                     &page_path,
                     &cookie,
@@ -220,26 +217,25 @@ pub fn fetch_card_drop_games_cancellable(
 /// (matching ArchiSteamFarm / Idle Master Extended without re-scanning all paginated `/badges/` pages).
 pub fn fetch_single_game_drops_cancellable(
     session: &SteamWebSession,
-    doh_url: &str,
+    upstream_proxy: &str,
     app_id: u32,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<GameCardPageParsed, String> {
     if !session.is_configured() {
         return Err(
-            "尚未配置 Steam 会话（steamLoginSecure），请先通过加速自动捕获或手动粘贴".to_string(),
+            "尚未配置 Steam 会话（steamLoginSecure），请先通过代理自动捕获或手动粘贴".to_string(),
         );
     }
     if is_cancelled(cancel.as_deref()) {
         return Err(SCAN_CANCELLED_ERR.to_string());
     }
 
+    let proxy = UpstreamProxy::parse(upstream_proxy)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("初始化网络运行时失败：{e}"))?;
 
-    let doh = DohResolver::new(doh_url);
-    let ips = resolve_front_ips(&doh, cancel.as_deref())?;
     let connector = build_tls_connector()?;
     let cookie = session.cookie_header();
 
@@ -251,7 +247,7 @@ pub fn fetch_single_game_drops_cancellable(
 
     rt.block_on(async move {
         let (_, html) = fetch_badges_page_following_redirects(
-            &ips,
+            proxy.as_ref(),
             &connector,
             &path,
             &cookie,
@@ -269,35 +265,6 @@ pub fn fetch_single_game_drops_cancellable(
     })
 }
 
-fn resolve_front_ips(
-    doh: &DohResolver,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<(String, IpAddr)>, String> {
-    if is_cancelled(cancel) {
-        return Err(SCAN_CANCELLED_ERR.to_string());
-    }
-    let mut out = Vec::new();
-    for &domain in STEAM_FRONT_DOMAINS {
-        if is_cancelled(cancel) {
-            return Err(SCAN_CANCELLED_ERR.to_string());
-        }
-        if let Ok(resolved) = doh.resolve_ips(domain, None) {
-            for ip in resolved {
-                if !out.iter().any(|(_, existing)| *existing == ip) {
-                    out.push((domain.to_string(), ip));
-                }
-            }
-        }
-        if out.len() >= 4 {
-            break;
-        }
-    }
-    if out.is_empty() {
-        return Err("DoH 解析 Steam 边缘节点失败，请检查网络连接".to_string());
-    }
-    Ok(out)
-}
-
 fn build_tls_connector() -> Result<TlsConnector, String> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -312,7 +279,7 @@ fn build_tls_connector() -> Result<TlsConnector, String> {
 }
 
 async fn fetch_badges_page_following_redirects(
-    candidates: &[(String, IpAddr)],
+    proxy: Option<&UpstreamProxy>,
     connector: &TlsConnector,
     initial_path: &str,
     cookie: &str,
@@ -330,15 +297,9 @@ async fn fetch_badges_page_following_redirects(
         if is_cancelled(cancel) {
             return Err(SCAN_CANCELLED_ERR.to_string());
         }
-        let (status, location, body) = https_get_steamcommunity(
-            candidates,
-            connector,
-            &current_path,
-            cookie,
-            cancel,
-            deadline,
-        )
-        .await?;
+        let (status, location, body) =
+            https_get_steamcommunity(proxy, connector, &current_path, cookie, cancel, deadline)
+                .await?;
 
         if status.is_redirection()
             && let Some(loc) = location
@@ -374,213 +335,158 @@ async fn fetch_badges_page_following_redirects(
 }
 
 async fn https_get_steamcommunity(
-    candidates: &[(String, IpAddr)],
+    proxy: Option<&UpstreamProxy>,
     connector: &TlsConnector,
     path_and_query: &str,
     cookie: &str,
     cancel: Option<&AtomicBool>,
     deadline: Instant,
 ) -> Result<(StatusCode, Option<String>, String), String> {
-    let mut last_err = String::new();
-
-    for (sni_host, ip) in candidates.iter().take(4) {
-        if is_cancelled(cancel) {
-            return Err(SCAN_CANCELLED_ERR.to_string());
-        }
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Err("扫描 Steam 徽章总耗时超时".to_string());
-        }
-
-        let addr = SocketAddr::new(*ip, 443);
-        let tcp = match run_cancellable(
-            Duration::from_secs(8).min(remaining_budget),
-            cancel,
-            &format!("连接 {ip}:443 超时"),
-            TcpStream::connect(addr),
-        )
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                last_err = format!("连接 {ip}:443 失败：{e}");
-                continue;
-            }
-            Err(e) if e == SCAN_CANCELLED_ERR => return Err(e),
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-
-        let server_name = match ServerName::try_from(sni_host.clone()) {
-            Ok(sn) => sn,
-            Err(_) => ServerName::IpAddress((*ip).into()),
-        };
-
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Err("扫描 Steam 徽章总耗时超时".to_string());
-        }
-        let tls = match run_cancellable(
-            Duration::from_secs(8).min(remaining_budget),
-            cancel,
-            &format!("TLS 握手超时 ({ip})"),
-            connector.connect(server_name, tcp),
-        )
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                last_err = format!("TLS 握手失败 ({ip})：{e}");
-                continue;
-            }
-            Err(e) if e == SCAN_CANCELLED_ERR => return Err(e),
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Err("扫描 Steam 徽章总耗时超时".to_string());
-        }
-        let (mut sender, conn) = match run_cancellable(
-            Duration::from_secs(6).min(remaining_budget),
-            cancel,
-            &format!("HTTP 握手超时 ({ip})"),
-            hyper::client::conn::http1::handshake(TokioIo::new(tls)),
-        )
-        .await
-        {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(e)) => {
-                last_err = format!("HTTP 握手失败：{e}");
-                continue;
-            }
-            Err(e) if e == SCAN_CANCELLED_ERR => return Err(e),
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-
-        let req = Request::builder()
-            .method("GET")
-            .uri(path_and_query)
-            .header(header::HOST, "steamcommunity.com")
-            .header(header::COOKIE, cookie)
-            .header(header::USER_AGENT, USER_AGENT)
-            .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
-            .header(header::ACCEPT_ENCODING, "gzip")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .header(header::PRAGMA, "no-cache")
-            .header(header::CONNECTION, "close")
-            .body(Full::new(Bytes::new()))
-            .map_err(|e| format!("构造请求失败：{e}"))?;
-
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Err("扫描 Steam 徽章总耗时超时".to_string());
-        }
-        let resp = match run_cancellable(
-            Duration::from_secs(12).min(remaining_budget),
-            cancel,
-            "等待 Steam 徽章页响应超时",
-            sender.send_request(req),
-        )
-        .await
-        {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
-                last_err = format!("请求 Steam 徽章页失败：{e}");
-                continue;
-            }
-            Err(e) if e == SCAN_CANCELLED_ERR => return Err(e),
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-
-        let status = resp.status();
-        let location = resp
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let is_gzip = resp
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
-
-        let remaining_budget = deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            return Err("读取 Steam 徽章页响应体超时".to_string());
-        }
-        let raw_bytes = match run_cancellable(
-            Duration::from_secs(15).min(remaining_budget),
-            cancel,
-            "读取 Steam 徽章页响应体超时",
-            resp.into_body().collect(),
-        )
-        .await
-        {
-            Ok(Ok(collected)) => collected.to_bytes(),
-            Ok(Err(e)) => {
-                last_err = format!("读取响应体失败：{e}");
-                continue;
-            }
-            Err(e) if e == SCAN_CANCELLED_ERR => return Err(e),
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-
-        if raw_bytes.len() > MAX_BADGE_PAGE_BYTES {
-            return Err("Steam 徽章页响应体超出大小限制".to_string());
-        }
-
-        let decoded = if is_gzip {
-            let mut dec = GzDecoder::new(&raw_bytes[..]).take((MAX_BADGE_PAGE_BYTES + 1) as u64);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("解压 gzip 响应失败：{e}"))?;
-            if out.len() > MAX_BADGE_PAGE_BYTES {
-                return Err("解压后的 Steam 徽章页超出大小限制".to_string());
-            }
-            out
-        } else {
-            raw_bytes.to_vec()
-        };
-
-        let text = String::from_utf8_lossy(&decoded).into_owned();
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            last_err =
-                format!("Steam 边缘节点 {ip} 返回 HTTP 429（请求过于频繁），正在切换节点重试");
-            let _ = run_cancellable(
-                Duration::from_millis(600),
-                cancel,
-                "",
-                std::future::pending::<()>(),
-            )
-            .await;
-            continue;
-        }
-        return Ok((status, location, text));
+    if is_cancelled(cancel) {
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+    let remaining_budget = deadline.saturating_duration_since(Instant::now());
+    if remaining_budget.is_zero() {
+        return Err("扫描 Steam 徽章总耗时超时".to_string());
     }
 
-    Err(if last_err.is_empty() {
-        "无法连接 Steam 社区服务器".to_string()
+    let connect_timeout = Duration::from_secs(8).min(remaining_budget);
+    let tcp = match proxy {
+        Some(p) => {
+            run_cancellable(
+                connect_timeout,
+                cancel,
+                &format!(
+                    "通过代理 {} 连接 steamcommunity.com 超时",
+                    p.display_redacted()
+                ),
+                connect_via_upstream(p, "steamcommunity.com", 443, connect_timeout),
+            )
+            .await??
+        }
+        None => run_cancellable(
+            connect_timeout,
+            cancel,
+            "直连 steamcommunity.com:443 超时（请先在「设置 → Steam 代理」配置上游代理）",
+            TcpStream::connect(("steamcommunity.com", 443)),
+        )
+        .await?
+        .map_err(|e| {
+            format!(
+                "直连 steamcommunity.com:443 失败（建议在「设置 → Steam 代理」配置上游代理）：{e}"
+            )
+        })?,
+    };
+
+    let server_name = ServerName::try_from("steamcommunity.com".to_string())
+        .map_err(|_| "无效的 TLS 服务器名称".to_string())?;
+
+    let remaining_budget = deadline.saturating_duration_since(Instant::now());
+    if remaining_budget.is_zero() {
+        return Err("扫描 Steam 徽章总耗时超时".to_string());
+    }
+    let tls = run_cancellable(
+        Duration::from_secs(8).min(remaining_budget),
+        cancel,
+        "TLS 握手超时 (steamcommunity.com)",
+        connector.connect(server_name, tcp),
+    )
+    .await?
+    .map_err(|e| format!("TLS 握手失败 (steamcommunity.com)：{e}"))?;
+
+    let remaining_budget = deadline.saturating_duration_since(Instant::now());
+    if remaining_budget.is_zero() {
+        return Err("扫描 Steam 徽章总耗时超时".to_string());
+    }
+    let (mut sender, conn) = run_cancellable(
+        Duration::from_secs(6).min(remaining_budget),
+        cancel,
+        "HTTP 握手超时 (steamcommunity.com)",
+        hyper::client::conn::http1::handshake(TokioIo::new(tls)),
+    )
+    .await?
+    .map_err(|e| format!("HTTP 握手失败：{e}"))?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(path_and_query)
+        .header(header::HOST, "steamcommunity.com")
+        .header(header::COOKIE, cookie)
+        .header(header::USER_AGENT, USER_AGENT)
+        .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::PRAGMA, "no-cache")
+        .header(header::CONNECTION, "close")
+        .body(Full::new(Bytes::new()))
+        .map_err(|e| format!("构造请求失败：{e}"))?;
+
+    let remaining_budget = deadline.saturating_duration_since(Instant::now());
+    if remaining_budget.is_zero() {
+        return Err("扫描 Steam 徽章总耗时超时".to_string());
+    }
+    let resp = run_cancellable(
+        Duration::from_secs(12).min(remaining_budget),
+        cancel,
+        "等待 Steam 徽章页响应超时",
+        sender.send_request(req),
+    )
+    .await?
+    .map_err(|e| format!("请求 Steam 徽章页失败：{e}"))?;
+
+    let status = resp.status();
+    let location = resp
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let is_gzip = resp
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+
+    let remaining_budget = deadline.saturating_duration_since(Instant::now());
+    if remaining_budget.is_zero() {
+        return Err("读取 Steam 徽章页响应体超时".to_string());
+    }
+    let raw_bytes = run_cancellable(
+        Duration::from_secs(15).min(remaining_budget),
+        cancel,
+        "读取 Steam 徽章页响应体超时",
+        resp.into_body().collect(),
+    )
+    .await?
+    .map_err(|e| format!("读取响应体失败：{e}"))?
+    .to_bytes();
+
+    if raw_bytes.len() > MAX_BADGE_PAGE_BYTES {
+        return Err("Steam 徽章页响应体超出大小限制".to_string());
+    }
+
+    let decoded = if is_gzip {
+        let mut dec = GzDecoder::new(&raw_bytes[..]).take((MAX_BADGE_PAGE_BYTES + 1) as u64);
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out)
+            .map_err(|e| format!("解压 gzip 响应失败：{e}"))?;
+        if out.len() > MAX_BADGE_PAGE_BYTES {
+            return Err("解压后的 Steam 徽章页超出大小限制".to_string());
+        }
+        out
     } else {
-        last_err
-    })
+        raw_bytes.to_vec()
+    };
+
+    let text = String::from_utf8_lossy(&decoded).into_owned();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(
+            "Steam 返回 HTTP 429（请求过于频繁），请稍后重试或更换上游代理节点".to_string(),
+        );
+    }
+    Ok((status, location, text))
 }
 
 fn extract_path_and_query(location: &str) -> String {

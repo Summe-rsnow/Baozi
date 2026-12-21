@@ -17,12 +17,11 @@ use crate::scripts::UserScript;
 
 static HANDLE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Primary sidebar navigation routes (ordered: Accounts -> Accelerator -> Extensions -> Settings).
+/// Primary sidebar navigation routes (ordered: Accounts -> Extensions -> Settings).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Route {
     #[default]
     Accounts,
-    Accelerator,
     Extensions,
     Settings,
 }

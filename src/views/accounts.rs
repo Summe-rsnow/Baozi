@@ -28,6 +28,9 @@ use crate::ui::{
 
 use super::format_login_timestamp;
 
+/// Horizontal inset inside `account_portrait_card`: `p_2p5()` (10px × 2) + `border_1()` (1px × 2).
+const ACCOUNT_CARD_HORIZONTAL_INSET: f32 = 22.0;
+
 pub fn accounts_view() -> impl IntoElement {
     view()
         .flex_1()
@@ -271,6 +274,7 @@ fn account_portrait_card(
     let id_last_login_badge = card_id.clone();
 
     card()
+        .test_id("account-card")
         .w(move || px(card_w.get()))
         .p_2p5()
         .gap_2()
@@ -428,10 +432,11 @@ fn account_portrait_card(
                 .focus_visible(focus_ring)
                 .disabled_style(|s| s.opacity(0.6))
                 .child(
-                    // Square Steam avatar (144x144) with local cache or clean fallback
+                    // Square Steam avatar filling the card's inner width symmetrically
                     view()
-                        .w(px(144.0))
-                        .h(px(144.0))
+                        .test_id("account-avatar")
+                        .w_full()
+                        .h(move || px((card_w.get() - ACCOUNT_CARD_HORIZONTAL_INSET).max(96.0)))
                         .relative()
                         .overflow_hidden()
                         .rounded(move || radius_tier(RadiusTier::Md))
