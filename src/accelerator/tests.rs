@@ -370,6 +370,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
 
         // 4. GM_XHR security checks:
         // 4a. Evil Origin on OPTIONS must be rejected (never Access-Control-Allow-Origin: *)
+        sender.ready().await.unwrap();
         let evil_opt = Request::builder()
             .method("OPTIONS")
             .uri(GM_XHR_ENDPOINT)
@@ -380,8 +381,10 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
         let evil_opt_resp = sender.send_request(evil_opt).await.unwrap();
         assert_eq!(evil_opt_resp.status(), StatusCode::FORBIDDEN);
         assert!(evil_opt_resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+        let _ = evil_opt_resp.into_body().collect().await.unwrap();
 
         // 4b. Steam Origin on OPTIONS reflects exact Origin (not *)
+        sender.ready().await.unwrap();
         let steam_opt = Request::builder()
             .method("OPTIONS")
             .uri(GM_XHR_ENDPOINT)
@@ -398,8 +401,10 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
                 .and_then(|v| v.to_str().ok()),
             Some("https://store.steampowered.com")
         );
+        let _ = steam_opt_resp.into_body().collect().await.unwrap();
 
         // 4c. POST without valid X-Baozi-Token must return 403
+        sender.ready().await.unwrap();
         let unauth_post = Request::builder()
             .method("POST")
             .uri(GM_XHR_ENDPOINT)
@@ -409,6 +414,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
             .unwrap();
         let unauth_resp = sender.send_request(unauth_post).await.unwrap();
         assert_eq!(unauth_resp.status(), StatusCode::FORBIDDEN);
+        let _ = unauth_resp.into_body().collect().await.unwrap();
 
         // 4d. POST with valid token targeting loopback / metadata SSRF must return 403
         for ssrf_url in [
@@ -417,6 +423,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
             "http://10.0.0.1/admin",
             "http://localhost/health",
         ] {
+            sender.ready().await.unwrap();
             let ssrf_req = Request::builder()
                 .method("POST")
                 .uri(GM_XHR_ENDPOINT)
@@ -433,6 +440,7 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
                 StatusCode::FORBIDDEN,
                 "SSRF target {ssrf_url} must be blocked"
             );
+            let _ = ssrf_resp.into_body().collect().await.unwrap();
         }
 
         proxy_task.abort();

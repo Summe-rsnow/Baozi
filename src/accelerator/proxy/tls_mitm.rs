@@ -11,7 +11,7 @@ use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, header,
 };
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
@@ -29,7 +29,8 @@ use crate::scripts::{self, GM_XHR_ENDPOINT, UserScript};
 use super::gm_xhr::handle_gm_xhr_request;
 use super::http_forward::{is_hop_by_hop_header, plain_error_response};
 use super::{
-    MAX_INJECTABLE_HTML_BYTES, ProxyState, UPSTREAM_CONNECT_TIMEOUT, UPSTREAM_TLS_TIMEOUT,
+    MAX_BUFFERED_REQUEST_BYTES, MAX_INJECTABLE_HTML_BYTES, ProxyBody, ProxyState,
+    UPSTREAM_CONNECT_TIMEOUT, UPSTREAM_TLS_TIMEOUT, empty_body, full_body,
 };
 
 /// Explicit opt-in `rustls` verifier ONLY for custom rules setting `ignore_ssl_cert_verification: true`.
@@ -147,7 +148,7 @@ pub(super) async fn handle_https_request(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
     fallback_host: Option<String>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
 
     let path = req.uri().path();
@@ -196,8 +197,8 @@ pub(super) async fn handle_https_request(
                 .status(StatusCode::FOUND)
                 .header(header::LOCATION, loc)
                 .header(header::CONTENT_LENGTH, "0")
-                .body(Full::new(Bytes::new()))
-                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+                .body(empty_body())
+                .unwrap_or_else(|_| Response::new(empty_body()));
         }
     }
 
@@ -219,13 +220,18 @@ pub(super) async fn handle_https_request(
     };
 
     let (parts, req_body) = req.into_parts();
-    let req_bytes = match req_body.collect().await {
+    let req_bytes = match Limited::new(req_body, MAX_BUFFERED_REQUEST_BYTES)
+        .collect()
+        .await
+    {
         Ok(c) => c.to_bytes(),
         Err(err) => {
-            return plain_error_response(
-                StatusCode::BAD_REQUEST,
-                &format!("Request body read error: {err}"),
-            );
+            let status = if err.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return plain_error_response(status, &format!("Request body read error: {err}"));
         }
     };
 
@@ -265,16 +271,6 @@ pub(super) async fn handle_https_request(
         capture_steam_session_from_set_cookies(&state.captured_steam_session, &resp_parts.headers);
     }
 
-    let raw_resp_bytes = match resp_body.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(err) => {
-            return plain_error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("Upstream body read error: {err}"),
-            );
-        }
-    };
-
     state
         .metrics
         .requests_proxied
@@ -285,12 +281,55 @@ pub(super) async fn handle_https_request(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+    let declared_len_fits = resp_parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_none_or(|len| len <= MAX_INJECTABLE_HTML_BYTES);
 
-    if should_consider_inject
-        && resp_parts.status == StatusCode::OK
-        && is_html
-        && raw_resp_bytes.len() <= MAX_INJECTABLE_HTML_BYTES
+    // Stream non-HTML, non-200, or oversized responses directly without buffering in RAM.
+    if !(should_consider_inject && resp_parts.status == StatusCode::OK && is_html && declared_len_fits)
     {
+        if let Some(len) = resp_parts
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            state
+                .metrics
+                .bytes_transferred
+                .fetch_add(len, Ordering::Relaxed);
+        }
+        state.push_log(
+            "info",
+            &host,
+            "proxy",
+            format!(
+                "{} {} -> {}",
+                resp_parts.status.as_u16(),
+                pq,
+                upstream_label
+            ),
+        );
+        return build_streaming_response(resp_parts.status, &resp_parts.headers, resp_body);
+    }
+
+    let raw_resp_bytes = match Limited::new(resp_body, MAX_INJECTABLE_HTML_BYTES)
+        .collect()
+        .await
+    {
+        Ok(c) => c.to_bytes(),
+        Err(err) => {
+            return plain_error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("Upstream body read error: {err}"),
+            );
+        }
+    };
+
+    if raw_resp_bytes.len() <= MAX_INJECTABLE_HTML_BYTES {
         let content_encoding = resp_parts
             .headers
             .get(header::CONTENT_ENCODING)
@@ -372,7 +411,7 @@ async fn send_upstream_https_request(
     state: &Arc<ProxyState>,
     target: &UpstreamTarget<'_>,
     out_req: Request<Full<Bytes>>,
-) -> Result<(Response<Incoming>, String), Response<Full<Bytes>>> {
+) -> Result<(Response<Incoming>, String), Response<ProxyBody>> {
     #[cfg(test)]
     if let Some(ref connector_fn) = state.test_upstream_connector {
         let server_name = build_upstream_server_name(target.host)?;
@@ -466,7 +505,7 @@ async fn send_http1_over_tls_pooled<IO>(
     io: IO,
     host: &str,
     out_req: Request<Full<Bytes>>,
-) -> Result<(Response<Incoming>, SendRequest<Full<Bytes>>), Response<Full<Bytes>>>
+) -> Result<(Response<Incoming>, SendRequest<Full<Bytes>>), Response<ProxyBody>>
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -532,7 +571,7 @@ async fn send_http1_over_tls<IO>(
     io: IO,
     host: &str,
     out_req: Request<Full<Bytes>>,
-) -> Result<Response<Incoming>, Response<Full<Bytes>>>
+) -> Result<Response<Incoming>, Response<ProxyBody>>
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -594,7 +633,7 @@ fn build_final_response(
     headers: &HeaderMap,
     body: Bytes,
     strip_encoding_and_csp: bool,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     let mut builder = Response::builder().status(status);
     for (name, val) in headers {
         if is_hop_by_hop_header(name)
@@ -623,11 +662,28 @@ fn build_final_response(
     }
     builder
         .header(header::CONTENT_LENGTH, body.len())
-        .body(Full::new(body))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(full_body(body))
+        .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
-fn build_upstream_server_name(host: &str) -> Result<ServerName<'static>, Response<Full<Bytes>>> {
+fn build_streaming_response(
+    status: StatusCode,
+    orig_headers: &HeaderMap,
+    body: Incoming,
+) -> Response<ProxyBody> {
+    let mut builder = Response::builder().status(status);
+    for (name, val) in orig_headers {
+        if is_hop_by_hop_header(name) || name.as_str().eq_ignore_ascii_case("alt-svc") {
+            continue;
+        }
+        builder = builder.header(name, val);
+    }
+    builder
+        .body(body.boxed())
+        .unwrap_or_else(|_| Response::new(empty_body()))
+}
+
+fn build_upstream_server_name(host: &str) -> Result<ServerName<'static>, Response<ProxyBody>> {
     ServerName::try_from(host.to_string()).map_err(|_| {
         plain_error_response(
             StatusCode::BAD_REQUEST,
@@ -696,7 +752,7 @@ fn build_upstream_request(
     host: &str,
     should_consider_inject: bool,
     req_bytes: Bytes,
-) -> Result<Request<Full<Bytes>>, Response<Full<Bytes>>> {
+) -> Result<Request<Full<Bytes>>, Response<ProxyBody>> {
     let out_uri: Uri = pq.parse().unwrap_or_else(|_| Uri::from_static("/"));
     let mut out_builder = Request::builder().method(method.clone()).uri(out_uri);
     let mut has_host = false;

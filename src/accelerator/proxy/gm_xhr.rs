@@ -2,20 +2,22 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::ToSocketAddrs;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use serde::{Deserialize, Serialize};
 
 use crate::accelerator::config::{AcceleratorConfig, normalize_host};
 use crate::scripts::GM_XHR_TOKEN_HEADER;
 
-use super::{ProxyState, is_disallowed_ssrf_host, is_disallowed_ssrf_ip};
+use super::{
+    ProxyBody, ProxyState, empty_body, full_body, is_disallowed_ssrf_host, is_disallowed_ssrf_ip,
+};
 
 pub(crate) const MAX_GM_XHR_REQUEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_GM_XHR_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -68,10 +70,46 @@ fn is_valid_gm_xhr_origin(origin: &str, req_host: &str, config: &AcceleratorConf
         || config.match_host(&origin_host).is_some()
 }
 
+#[derive(Debug)]
+struct PinnedResolver {
+    addrs: Vec<SocketAddr>,
+}
+
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        _uri: &http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut out = self.empty();
+        for &addr in self.addrs.iter().take(16) {
+            out.push(addr);
+        }
+        Ok(out)
+    }
+}
+
+fn is_forbidden_gm_xhr_header(name: &str) -> bool {
+    let n = name.trim();
+    n.is_empty()
+        || n.eq_ignore_ascii_case("host")
+        || n.eq_ignore_ascii_case("content-length")
+        || n.eq_ignore_ascii_case("connection")
+        || n.eq_ignore_ascii_case("keep-alive")
+        || n.eq_ignore_ascii_case("proxy-authenticate")
+        || n.eq_ignore_ascii_case("proxy-authorization")
+        || n.eq_ignore_ascii_case("proxy-connection")
+        || n.eq_ignore_ascii_case("te")
+        || n.eq_ignore_ascii_case("trailer")
+        || n.eq_ignore_ascii_case("transfer-encoding")
+        || n.eq_ignore_ascii_case("upgrade")
+}
+
 fn validate_gm_xhr_url(
     raw_url: &str,
     allow_private: bool,
-) -> Result<url::Url, (StatusCode, String)> {
+) -> Result<(url::Url, Vec<SocketAddr>), (StatusCode, String)> {
     let parsed = url::Url::parse(raw_url.trim())
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid GM_xhr URL: {e}")))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -101,8 +139,8 @@ fn validate_gm_xhr_url(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-    if !allow_private {
-        let resolved: Vec<_> = (host, port)
+    let pinned_addrs = if !allow_private {
+        let resolved: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| {
                 (
@@ -123,14 +161,17 @@ fn validate_gm_xhr_url(
                 format!("Blocked private or loopback GM_xhr resolution for `{host}`"),
             ));
         }
-    }
-    Ok(parsed)
+        resolved
+    } else {
+        Vec::new()
+    };
+    Ok((parsed, pinned_addrs))
 }
 
 pub(super) async fn handle_gm_xhr_request(
     req: Request<Incoming>,
     state: &Arc<ProxyState>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     let req_host = req
         .headers()
         .get(header::HOST)
@@ -172,8 +213,8 @@ pub(super) async fn handle_gm_xhr_request(
                 format!("Content-Type, {GM_XHR_TOKEN_HEADER}"),
             )
             .header(header::CONTENT_LENGTH, "0")
-            .body(Full::new(Bytes::new()))
-            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+            .body(empty_body())
+            .unwrap_or_else(|_| Response::new(empty_body()));
     }
 
     if req.method() != Method::POST {
@@ -199,23 +240,24 @@ pub(super) async fn handle_gm_xhr_request(
         );
     }
 
-    let body_bytes = match req.into_body().collect().await {
+    let body_bytes = match Limited::new(req.into_body(), MAX_GM_XHR_REQUEST_BYTES)
+        .collect()
+        .await
+    {
         Ok(c) => c.to_bytes(),
         Err(err) => {
+            let status = if err.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
             return gm_xhr_json_response(
-                StatusCode::BAD_REQUEST,
+                status,
                 serde_json::json!({ "error": format!("Failed to read body: {err}") }).to_string(),
                 origin_header.as_deref(),
             );
         }
     };
-    if body_bytes.len() > MAX_GM_XHR_REQUEST_BYTES {
-        return gm_xhr_json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            serde_json::json!({ "error": "GM_xhr request body too large" }).to_string(),
-            origin_header.as_deref(),
-        );
-    }
 
     let xhr_req: GmXhrRequest = match serde_json::from_slice(&body_bytes) {
         Ok(r) => r,
@@ -232,8 +274,8 @@ pub(super) async fn handle_gm_xhr_request(
     let allow_private = state.allow_private_proxy_targets;
     let validated =
         tokio::task::spawn_blocking(move || validate_gm_xhr_url(&url_check, allow_private)).await;
-    match validated {
-        Ok(Ok(_)) => {}
+    let pinned_addrs = match validated {
+        Ok(Ok((_, addrs))) => addrs,
         Ok(Err((status, err))) => {
             return gm_xhr_json_response(
                 status,
@@ -248,13 +290,15 @@ pub(super) async fn handle_gm_xhr_request(
                 origin_header.as_deref(),
             );
         }
-    }
+    };
 
     state.push_log("info", "gm_xhr", &xhr_req.method, xhr_req.url.clone());
 
     let proxy_url = state.upstream_proxy.as_ref().map(|p| p.ureq_proxy_url());
-    let result =
-        tokio::task::spawn_blocking(move || execute_gm_xhr(xhr_req, proxy_url.as_deref())).await;
+    let result = tokio::task::spawn_blocking(move || {
+        execute_gm_xhr(xhr_req, proxy_url.as_deref(), pinned_addrs)
+    })
+    .await;
     match result {
         Ok(Ok(resp)) => gm_xhr_json_response(
             StatusCode::OK,
@@ -274,61 +318,81 @@ pub(super) async fn handle_gm_xhr_request(
     }
 }
 
-fn execute_gm_xhr(req: GmXhrRequest, proxy_url: Option<&str>) -> Result<GmXhrResponse, String> {
+fn execute_gm_xhr(
+    req: GmXhrRequest,
+    proxy_url: Option<&str>,
+    pinned_addrs: Vec<SocketAddr>,
+) -> Result<GmXhrResponse, String> {
     let timeout_ms = req.timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000);
     let mut cfg_builder = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_millis(timeout_ms)))
         .http_status_as_error(false)
         .max_redirects(0);
-    if let Some(url) = proxy_url
-        && let Ok(proxy) = ureq::Proxy::new(url)
-    {
-        cfg_builder = cfg_builder.proxy(Some(proxy));
-    }
+    let configured_proxy = proxy_url.and_then(|url| ureq::Proxy::new(url).ok());
+    // Always set `.proxy(...)` explicitly so host `HTTP_PROXY` env vars never hijack direct/localhost requests.
+    cfg_builder = cfg_builder.proxy(configured_proxy.clone());
     let cfg = cfg_builder.build();
-    let agent = ureq::Agent::new_with_config(cfg);
+    let agent = if configured_proxy.is_none() && !pinned_addrs.is_empty() {
+        // Pin DNS resolution to the pre-validated public SocketAddrs to prevent DNS Rebinding (TOCTOU SSRF).
+        ureq::Agent::with_parts(
+            cfg,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            PinnedResolver {
+                addrs: pinned_addrs,
+            },
+        )
+    } else {
+        ureq::Agent::new_with_config(cfg)
+    };
+
+    let filtered_headers: Vec<(&str, &str)> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| !is_forbidden_gm_xhr_header(k))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
 
     let method = req.method.trim().to_ascii_uppercase();
     let mut response = match method.as_str() {
         "POST" => {
             let mut b = agent.post(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.send(req.data.as_deref().unwrap_or(""))
         }
         "PUT" => {
             let mut b = agent.put(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.send(req.data.as_deref().unwrap_or(""))
         }
         "PATCH" => {
             let mut b = agent.patch(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.send(req.data.as_deref().unwrap_or(""))
         }
         "DELETE" => {
             let mut b = agent.delete(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.call()
         }
         "HEAD" => {
             let mut b = agent.head(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.call()
         }
         _ => {
             let mut b = agent.get(&req.url);
-            for (k, v) in &req.headers {
-                b = b.header(k.as_str(), v.as_str());
+            for &(k, v) in &filtered_headers {
+                b = b.header(k, v);
             }
             b.call()
         }
@@ -385,7 +449,7 @@ fn gm_xhr_json_response(
     status: StatusCode,
     body: String,
     validated_origin: Option<&str>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     let bytes = Bytes::from(body.into_bytes());
     let mut builder = Response::builder()
         .status(status)
@@ -397,6 +461,6 @@ fn gm_xhr_json_response(
             .header(header::VARY, "Origin");
     }
     builder
-        .body(Full::new(bytes))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(full_body(bytes))
+        .unwrap_or_else(|_| Response::new(empty_body()))
 }

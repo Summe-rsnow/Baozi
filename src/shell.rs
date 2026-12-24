@@ -18,7 +18,7 @@ use bento::shell::{
 };
 use nsh_base::theme;
 use nsh_core::desktop::MenuRole;
-use nsh_core::element::desktop::{MenuItem, current_window, set_tray, tray};
+use nsh_core::element::desktop::{MenuItem, Tray, WindowRef, current_window, set_tray, tray};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
@@ -91,56 +91,12 @@ pub fn screen() -> impl IntoElement {
         close_confirm_open.set(true);
     });
 
-    // System tray reflecting live accelerator state, CloseBehavior, and AutoStart
+    // System tray: refresh menu dynamically on `on_menu_open`; only react to accelerator
+    // state for live tooltip text so `CloseBehavior` updates never interrupt open menus.
     let win_tray = win.clone();
     effect(move || {
-        let accel_running = store::is_accel_running();
-        let behavior = store::close_behavior();
-        let show_win_click = win_tray.clone();
-        let show_win = win_tray.clone();
-        let accounts_win = win_tray.clone();
-        let farming_win = win_tray.clone();
-        let about_win = win_tray.clone();
-
-        let accel_menu_label = if accel_running {
-            "停止 Steam 代理"
-        } else {
-            "启动 Steam 代理"
-        };
-
-        set_tray(
-            tray()
-                .icon(icons::tray_icon_src())
-                .tooltip(format!(
-                    "Baozi v{} — Steam 代理{}",
-                    crate::APP_VERSION,
-                    if accel_running { "（运行中）" } else { "" }
-                ))
-                .on_click(move |_| restore_and_focus_window(&show_win_click))
-                .menu([
-                    MenuItem::new("显示主窗口")
-                        .on_select(move || restore_and_focus_window(&show_win)),
-                    MenuItem::new(accel_menu_label).on_select(store::toggle_accelerator),
-                    MenuItem::new("切换至账号切换").on_select(move || {
-                        restore_and_focus_window(&accounts_win);
-                        store::set_route(Route::Accounts);
-                    }),
-                    MenuItem::new("切换至自动挂卡").on_select(move || {
-                        restore_and_focus_window(&farming_win);
-                        store::set_extensions_tab(ExtensionsTab::Farming);
-                        store::set_route(Route::Extensions);
-                    }),
-                    MenuItem::separator(),
-                    autostart_tray_item(),
-                    close_behavior_submenu(behavior, store::set_close_behavior),
-                    MenuItem::separator(),
-                    MenuItem::new("关于 Baozi").on_select(move || {
-                        restore_and_focus_window(&about_win);
-                        store::set_about_open(true);
-                    }),
-                    MenuItem::role(MenuRole::Quit).label("退出 Baozi"),
-                ]),
-        );
+        let _ = store::is_accel_running();
+        set_tray(build_baozi_tray(win_tray.clone()));
     });
     cleanup(|| set_tray(None));
 
@@ -179,6 +135,57 @@ pub fn screen() -> impl IntoElement {
                 )
             },
         ))
+}
+
+fn build_baozi_tray(win_tray: WindowRef) -> Tray {
+    let accel_running = untracked(store::is_accel_running);
+    let behavior = store::close_behavior_untracked();
+    let show_win_click = win_tray.clone();
+    let show_win = win_tray.clone();
+    let accounts_win = win_tray.clone();
+    let farming_win = win_tray.clone();
+    let about_win = win_tray.clone();
+    let open_win = win_tray;
+
+    let accel_menu_label = if accel_running {
+        "停止 Steam 代理"
+    } else {
+        "启动 Steam 代理"
+    };
+
+    tray()
+        .icon(icons::tray_icon_src())
+        .tooltip(format!(
+            "Baozi v{} — Steam 代理{}",
+            crate::APP_VERSION,
+            if accel_running { "（运行中）" } else { "" }
+        ))
+        .on_click(move |_| restore_and_focus_window(&show_win_click))
+        .on_menu_open(move || {
+            set_tray(build_baozi_tray(open_win.clone()));
+        })
+        .menu([
+            MenuItem::new("显示主窗口").on_select(move || restore_and_focus_window(&show_win)),
+            MenuItem::new(accel_menu_label).on_select(store::toggle_accelerator),
+            MenuItem::new("切换至账号切换").on_select(move || {
+                restore_and_focus_window(&accounts_win);
+                store::set_route(Route::Accounts);
+            }),
+            MenuItem::new("切换至自动挂卡").on_select(move || {
+                restore_and_focus_window(&farming_win);
+                store::set_extensions_tab(ExtensionsTab::Farming);
+                store::set_route(Route::Extensions);
+            }),
+            MenuItem::separator(),
+            autostart_tray_item(),
+            close_behavior_submenu(behavior, store::set_close_behavior),
+            MenuItem::separator(),
+            MenuItem::new("关于 Baozi").on_select(move || {
+                restore_and_focus_window(&about_win);
+                store::set_about_open(true);
+            }),
+            MenuItem::role(MenuRole::Quit).label("退出 Baozi"),
+        ])
 }
 
 fn title_bar() -> impl IntoElement {

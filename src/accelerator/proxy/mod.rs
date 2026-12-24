@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use chrono::Utc;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -34,8 +37,19 @@ pub(crate) use tls_mitm::{
 
 const MAX_LOG_ENTRIES: usize = 500;
 pub(super) const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_BUFFERED_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 pub(super) const UPSTREAM_TLS_TIMEOUT: Duration = Duration::from_secs(8);
+
+pub(super) type ProxyBody = BoxBody<Bytes, hyper::Error>;
+
+pub(super) fn full_body(bytes: Bytes) -> ProxyBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
+}
+
+pub(super) fn empty_body() -> ProxyBody {
+    full_body(Bytes::new())
+}
 
 /// Internal atomic counters shared across async tasks.
 #[derive(Debug, Default)]

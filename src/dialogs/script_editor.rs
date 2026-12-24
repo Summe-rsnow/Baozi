@@ -279,6 +279,7 @@ fn script_editable_content(
                             move |v| source_sig.set(v.to_owned()),
                         )
                         .h(px(260.0))
+                        .auto_correct(false)
                         .font_family(mono_font),
                     ),
             )

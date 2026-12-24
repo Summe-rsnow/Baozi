@@ -46,6 +46,7 @@ pub fn farming_manual_app_dialog_overlay() -> impl IntoElement {
                                 "例如 730, 620",
                                 move |v| input_sig.set(v.to_owned()),
                             )
+                            .auto_correct(false)
                             .label("手动挂机 AppID"),
                         ),
                 )
@@ -110,6 +111,7 @@ pub fn farming_session_dialog_overlay() -> impl IntoElement {
                                 "例如 7656119...%7C%7CeyJ... 或 sessionid=...; steamLoginSecure=...",
                                 move |v| input_sig.set(v.to_owned()),
                             )
+                            .auto_correct(false)
                             .label("Steam 会话 Cookie"),
                         ),
                 )

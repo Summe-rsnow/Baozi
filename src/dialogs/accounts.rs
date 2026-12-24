@@ -79,11 +79,14 @@ pub fn account_editor_overlay() -> impl IntoElement {
                         view()
                             .gap_1()
                             .child(field_label("自定义启动参数（传给 steam.exe）"))
-                            .child(text_field(
-                                move || args_sig.get(),
-                                "例如 -silent -noverifyfiles -bigpicture",
-                                move |v| args_sig.set(v.to_owned()),
-                            )),
+                            .child(
+                                text_field(
+                                    move || args_sig.get(),
+                                    "例如 -silent -noverifyfiles -bigpicture",
+                                    move |v| args_sig.set(v.to_owned()),
+                                )
+                                .auto_correct(false),
+                            ),
                     )
                     .child(
                         view()

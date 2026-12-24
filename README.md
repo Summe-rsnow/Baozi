@@ -6,12 +6,12 @@
 
 **轻量、原生的 Steam 加速、脚本注入、账号切换与自动挂卡工具**
 
-基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.10.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.1.4`** 构建，纯原生渲染，无 JavaScript 运行时开销。
+基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.11.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.2.0`** 构建，纯原生渲染，无 JavaScript 运行时开销。
 
 <p>
   <a href="https://github.com/Summe-rsnow/Baozi/releases"><img src="https://img.shields.io/github/v/release/Summe-rsnow/Baozi?style=flat-square&label=Release&color=10b981" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Rust-2024-orange?style=flat-square&logo=rust" alt="Rust 2024" />
-  <img src="https://img.shields.io/badge/NSH-0.10.0-6366f1?style=flat-square" alt="NSH 0.10.0" />
+  <img src="https://img.shields.io/badge/NSH-0.11.0-6366f1?style=flat-square" alt="NSH 0.11.0" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2B-0ea5e9?style=flat-square" alt="Platform Windows 10+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-146c2e?style=flat-square" alt="License Apache-2.0" /></a>
 </p>

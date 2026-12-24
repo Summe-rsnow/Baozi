@@ -205,6 +205,25 @@ fn detect_active_steam_client_dir(fallback: Option<&Path>) -> Option<PathBuf> {
     fallback.map(Path::to_path_buf)
 }
 
+fn packaged_worker_candidates(exe_dir: &Path, bin_name: &str) -> [PathBuf; 4] {
+    [
+        // NSH 0.11.0 `windows.assets` (`target/release/baozi-idler.exe`) stages under `<app>\nsh\assets\...`
+        exe_dir
+            .join("nsh")
+            .join("assets")
+            .join("target")
+            .join("release")
+            .join(bin_name),
+        exe_dir.join(bin_name),
+        exe_dir.join("nsh").join("assets").join(bin_name),
+        exe_dir
+            .join("assets")
+            .join("target")
+            .join("release")
+            .join(bin_name),
+    ]
+}
+
 /// Locates the pure-Rust `baozi-idler` binary beside `current_exe()`.
 ///
 /// In debug builds (`nsh run`), also checks Cargo's target directory and builds
@@ -219,9 +238,10 @@ fn resolve_worker_exe() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(bin_name);
-        if sibling.exists() {
-            return Ok(sibling);
+        for candidate in packaged_worker_candidates(dir, bin_name) {
+            if candidate.exists() {
+                return Ok(candidate);
+            }
         }
     }
 
@@ -395,5 +415,25 @@ fn spawn_idler_worker(
                 return Err("挂卡进程提前关闭输出通道，请确认本地 Steam 已登录".to_string());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packaged_worker_candidates_prioritize_nsh_assets_layout() {
+        let dir = Path::new("C:\\Program Files\\Baozi");
+        let candidates = packaged_worker_candidates(dir, "baozi-idler.exe");
+        assert_eq!(
+            candidates[0],
+            dir.join("nsh")
+                .join("assets")
+                .join("target")
+                .join("release")
+                .join("baozi-idler.exe")
+        );
+        assert_eq!(candidates[1], dir.join("baozi-idler.exe"));
     }
 }

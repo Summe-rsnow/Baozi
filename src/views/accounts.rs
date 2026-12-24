@@ -4,16 +4,12 @@
 //! - 顶部工具栏：搜索框 + 账号计数 + Steam 客户端运行状态
 //! - Steam 账号以清爽的竖版头像卡片网格呈现，支持按住拖动自由排序，并标记「上次登录」标签
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
-
 use bento::motion::{
     MotionToken, PRESS_SCALE, SWAP_MS, effective_duration_for, effective_scale, is_reduced_motion,
     trigger_layout_animation,
 };
 use nsh_base::{button as base_button, theme};
-use nsh_core::element::{ClaimRequest, ResponderEvent, TouchClaim};
+use nsh_core::drag::{DragEvent, DragValue};
 use nsh_core::prelude::*;
 
 use crate::accounts::{PersonaState, SteamAccount};
@@ -143,60 +139,7 @@ fn toolbar() -> impl IntoElement {
         )
 }
 
-#[derive(Clone, PartialEq)]
-struct ActiveCardDrag {
-    id: String,
-    origin_bounds: Bounds<Points>,
-    grant_location: Point<Points>,
-    dx: f32,
-    dy: f32,
-}
-
-fn find_drop_target(
-    frames: &HashMap<String, Bounds<Points>>,
-    dragged_id: &str,
-    ptr_x: f32,
-    ptr_y: f32,
-) -> Option<String> {
-    // 1. Prefer direct hit (expanded slightly by half the grid gap for smooth transitions)
-    let margin = 6.0;
-    for (id, b) in frames {
-        let left = b.origin.x.0 - margin;
-        let top = b.origin.y.0 - margin;
-        let right = b.origin.x.0 + b.size.width.0 + margin;
-        let bottom = b.origin.y.0 + b.size.height.0 + margin;
-        if ptr_x >= left && ptr_x <= right && ptr_y >= top && ptr_y <= bottom {
-            return if id == dragged_id {
-                None
-            } else {
-                Some(id.clone())
-            };
-        }
-    }
-
-    // 2. Otherwise snap to the nearest card center within a comfortable drag radius
-    let mut best: Option<(&String, f32)> = None;
-    for (id, b) in frames {
-        let cx = b.origin.x.0 + b.size.width.0 * 0.5;
-        let cy = b.origin.y.0 + b.size.height.0 * 0.5;
-        let dist = (ptr_x - cx).hypot(ptr_y - cy);
-        if dist <= 160.0 && best.is_none_or(|(_, d)| dist < d) {
-            best = Some((id, dist));
-        }
-    }
-    best.and_then(|(id, _)| {
-        if id == dragged_id {
-            None
-        } else {
-            Some(id.clone())
-        }
-    })
-}
-
 fn accounts_grid_panel() -> impl IntoElement {
-    let card_frames: Rc<RefCell<HashMap<String, Bounds<Points>>>> =
-        Rc::new(RefCell::new(HashMap::new()));
-    let drag_active = signal(Option::<ActiveCardDrag>::None);
     let drop_target = signal(Option::<String>::None);
     let (card_w, on_grid_layout) = bento::responsive::responsive_card_width_state(
         bento::responsive::CardGridSpec::portrait_tile(),
@@ -220,7 +163,6 @@ fn accounts_grid_panel() -> impl IntoElement {
             .child(when(
                 move || !store::filtered_steam_accounts().is_empty(),
                 move || {
-                    let frames_for_grid = Rc::clone(&card_frames);
                     let on_layout = on_grid_layout.clone();
                     view()
                         .w_full()
@@ -231,15 +173,7 @@ fn accounts_grid_panel() -> impl IntoElement {
                         .child(each(
                             store::filtered_steam_accounts,
                             |acc| acc.steam_id64.clone(),
-                            move |acc_sig, _| {
-                                account_portrait_card(
-                                    acc_sig,
-                                    card_w,
-                                    Rc::clone(&frames_for_grid),
-                                    drag_active,
-                                    drop_target,
-                                )
-                            },
+                            move |acc_sig, _| account_portrait_card(acc_sig, card_w, drop_target),
                         ))
                 },
             )),
@@ -249,26 +183,14 @@ fn accounts_grid_panel() -> impl IntoElement {
 fn account_portrait_card(
     acc_sig: ReadSignal<SteamAccount>,
     card_w: Signal<f32>,
-    card_frames: Rc<RefCell<HashMap<String, Bounds<Points>>>>,
-    drag_active: Signal<Option<ActiveCardDrag>>,
     drop_target: Signal<Option<String>>,
 ) -> impl IntoElement {
     let card_id = acc_sig.with_untracked(|a| a.steam_id64.clone());
 
-    let id_layout = card_id.clone();
-    let frames_layout = Rc::clone(&card_frames);
-
-    let id_grant = card_id.clone();
-    let frames_grant = Rc::clone(&card_frames);
-
-    let id_move = card_id.clone();
-    let frames_move = Rc::clone(&card_frames);
-
-    let id_is_drag_z = card_id.clone();
-    let id_is_drag_x = card_id.clone();
-    let id_is_drag_y = card_id.clone();
-    let id_is_drag_scale = card_id.clone();
-    let id_is_drag_opacity = card_id.clone();
+    let id_can_drop = card_id.clone();
+    let id_enter = card_id.clone();
+    let id_leave = card_id.clone();
+    let id_drop = card_id.clone();
     let id_border = card_id.clone();
     let id_bg = card_id.clone();
     let id_last_login_badge = card_id.clone();
@@ -278,44 +200,7 @@ fn account_portrait_card(
         .w(move || px(card_w.get()))
         .p_2p5()
         .gap_2()
-        .z_index(move || {
-            if drag_active.with(|d| d.as_ref().is_some_and(|a| a.id == id_is_drag_z)) {
-                20
-            } else {
-                0
-            }
-        })
-        .translate_x(move || {
-            let dx = drag_active.with(|d| {
-                d.as_ref()
-                    .filter(|a| a.id == id_is_drag_x)
-                    .map(|a| a.dx)
-                    .unwrap_or(0.0)
-            });
-            px(dx)
-        })
-        .translate_y(move || {
-            let dy = drag_active.with(|d| {
-                d.as_ref()
-                    .filter(|a| a.id == id_is_drag_y)
-                    .map(|a| a.dy)
-                    .unwrap_or(0.0)
-            });
-            px(dy)
-        })
-        .scale(move || {
-            let active = drag_active.with(|d| d.as_ref().is_some_and(|a| a.id == id_is_drag_scale));
-            if active {
-                effective_scale(1.03)
-            } else {
-                1.0_f32
-            }
-        })
-        .opacity(move || {
-            let active =
-                drag_active.with(|d| d.as_ref().is_some_and(|a| a.id == id_is_drag_opacity));
-            if active { 0.92_f32 } else { 1.0_f32 }
-        })
+        .app_class("data-dragging:opacity-50 data-dragging:scale-95")
         .bg(move || {
             let targeted = drop_target.with(|t| t.as_deref() == Some(id_bg.as_str()));
             if targeted {
@@ -325,9 +210,8 @@ fn account_portrait_card(
             }
         })
         .border_color(move || {
-            let active = drag_active.with(|d| d.as_ref().is_some_and(|a| a.id == id_border));
             let targeted = drop_target.with(|t| t.as_deref() == Some(id_border.as_str()));
-            if active || targeted {
+            if targeted {
                 theme().primary
             } else if store::is_last_logged_in_account(&id_border) {
                 theme().primary.opacity(0.55)
@@ -338,74 +222,29 @@ fn account_portrait_card(
         .hover(|s| s.border_color(move || border_color(BorderRole::Focus)))
         .transition_colors()
         .duration(move || effective_duration_for(MotionToken::Hover))
-        .on_layout(move |bounds: &Bounds<Points>| {
-            frames_layout
-                .borrow_mut()
-                .insert(id_layout.clone(), *bounds);
+        .drag_value(DragValue::new(card_id))
+        .can_drop(move |val: &DragValue| {
+            val.downcast_ref::<String>()
+                .is_some_and(|src| src != &id_can_drop)
         })
-        .claim_touches(TouchClaim::on_move().capture().ask(|req: &ClaimRequest| {
-            let dist = req
-                .event
-                .gesture
-                .delta
-                .x
-                .0
-                .hypot(req.event.gesture.delta.y.0);
-            if dist > 6.0 {
-                req.claim();
-            }
-        }))
-        .keep_touches(true)
-        .on_responder_grant(move |e: &ResponderEvent| {
-            let origin_bounds = frames_grant
-                .borrow()
-                .get(&id_grant)
-                .copied()
-                .unwrap_or_default();
-            drag_active.set(Some(ActiveCardDrag {
-                id: id_grant.clone(),
-                origin_bounds,
-                grant_location: e.location,
-                dx: 0.0,
-                dy: 0.0,
-            }));
-            drop_target.set(None);
+        .on_drag_enter(move |_: &DragEvent| {
+            drop_target.set(Some(id_enter.clone()));
         })
-        .on_responder_move(move |e: &ResponderEvent| {
-            let dx = e.gesture.delta.x.0;
-            let dy = e.gesture.delta.y.0;
-            let mut ptr = None;
-            drag_active.update(|slot| {
-                if let Some(active) = slot.as_mut()
-                    && active.id == id_move
-                {
-                    active.dx = dx;
-                    active.dy = dy;
-                    let px_x = active.origin_bounds.origin.x.0 + active.grant_location.x.0 + dx;
-                    let px_y = active.origin_bounds.origin.y.0 + active.grant_location.y.0 + dy;
-                    ptr = Some((px_x, px_y));
-                }
-            });
-            if let Some((px_x, px_y)) = ptr {
-                let hit = find_drop_target(&frames_move.borrow(), &id_move, px_x, px_y);
-                if drop_target.get_untracked() != hit {
-                    drop_target.set(hit);
-                }
+        .on_drag_leave(move |_: &DragEvent| {
+            if drop_target.with_untracked(|t| t.as_deref() == Some(id_leave.as_str())) {
+                drop_target.set(None);
             }
         })
-        .on_responder_release(move |_e: &ResponderEvent| {
-            let active = drag_active.get_untracked();
-            let target = drop_target.get_untracked();
-            drag_active.set(None);
-            drop_target.set(None);
-            if let (Some(drag), Some(target_id)) = (active, target) {
+        .on_drop(move |e: &DragEvent| {
+            if drop_target.with_untracked(|t| t.as_deref() == Some(id_drop.as_str())) {
+                drop_target.set(None);
+            }
+            if let Some(src_id) = e.value.downcast_ref::<String>()
+                && src_id != &id_drop
+            {
                 trigger_layout_animation(MotionToken::Layout);
-                store::reorder_steam_account(&drag.id, &target_id);
+                store::reorder_steam_account(src_id, &id_drop);
             }
-        })
-        .on_responder_terminate(move |_e: &ResponderEvent| {
-            drag_active.set(None);
-            drop_target.set(None);
         })
         .child({
             // Primary clickable area: avatar + identity + timestamp -> switch account

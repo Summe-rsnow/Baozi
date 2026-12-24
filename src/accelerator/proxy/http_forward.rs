@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
 use http::{HeaderName, Method, Request, Response, StatusCode, header};
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -15,12 +15,15 @@ use tokio::net::TcpStream;
 use crate::accelerator::config::{ProxyType, normalize_host};
 
 use super::tls_mitm::handle_https_request;
-use super::{ProxyState, UPSTREAM_CONNECT_TIMEOUT, resolve_public_socket_addrs};
+use super::{
+    ProxyBody, ProxyState, UPSTREAM_CONNECT_TIMEOUT, empty_body, full_body,
+    resolve_public_socket_addrs,
+};
 
 pub(super) async fn handle_system_proxy_request(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     if req.method() == Method::CONNECT {
         return handle_connect_tunnel(req, state).await;
     }
@@ -48,8 +51,8 @@ pub(super) async fn handle_system_proxy_request(
             .status(StatusCode::MOVED_PERMANENTLY)
             .header(header::LOCATION, format!("https://{host}{pq}"))
             .header(header::CONTENT_LENGTH, "0")
-            .body(Full::new(Bytes::new()))
-            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+            .body(empty_body())
+            .unwrap_or_else(|_| Response::new(empty_body()));
     }
 
     // Forward unmatched plain HTTP request directly
@@ -59,7 +62,7 @@ pub(super) async fn handle_system_proxy_request(
 async fn handle_connect_tunnel(
     req: Request<Incoming>,
     state: Arc<ProxyState>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     let Some(authority) = req.uri().authority().map(|a| a.to_string()) else {
         return plain_error_response(StatusCode::BAD_REQUEST, "Missing CONNECT authority");
     };
@@ -117,8 +120,8 @@ async fn handle_connect_tunnel(
 
         return Response::builder()
             .status(StatusCode::OK)
-            .body(Full::new(Bytes::new()))
-            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+            .body(empty_body())
+            .unwrap_or_else(|_| Response::new(empty_body()));
     }
 
     // Transparent TCP tunnel for all non-Steam domains (SSRF-checked + connected BEFORE 200 OK!)
@@ -179,7 +182,7 @@ fn spawn_tunnel_upgrade_and_ok<U>(
     req: Request<Incoming>,
     mut upstream: U,
     state: Arc<ProxyState>,
-) -> Response<Full<Bytes>>
+) -> Response<ProxyBody>
 where
     U: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -197,14 +200,14 @@ where
 
     Response::builder()
         .status(StatusCode::OK)
-        .body(Full::new(Bytes::new()))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(empty_body())
+        .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
 async fn forward_plain_http(
     req: Request<Incoming>,
     state: &Arc<ProxyState>,
-) -> Response<Full<Bytes>> {
+) -> Response<ProxyBody> {
     let Some(host) = req.uri().host().map(|h| h.to_string()) else {
         return plain_error_response(
             StatusCode::BAD_REQUEST,
@@ -235,12 +238,6 @@ async fn forward_plain_http(
     };
 
     let (parts, body) = req.into_parts();
-    let body_bytes = match body.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(_) => {
-            return plain_error_response(StatusCode::BAD_REQUEST, "Failed to read request body");
-        }
-    };
 
     let pq = parts
         .uri
@@ -254,7 +251,7 @@ async fn forward_plain_http(
         }
         out_builder = out_builder.header(name, val);
     }
-    let Ok(out_req) = out_builder.body(Full::new(body_bytes)) else {
+    let Ok(out_req) = out_builder.body(body) else {
         return plain_error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to build upstream request",
@@ -273,37 +270,38 @@ async fn forward_plain_http(
         return plain_error_response(StatusCode::BAD_GATEWAY, "Upstream HTTP request failed");
     };
     let (r_parts, r_body) = resp.into_parts();
-    let r_bytes = r_body
-        .collect()
-        .await
-        .map(|c| c.to_bytes())
-        .unwrap_or_default();
-    state
-        .metrics
-        .bytes_transferred
-        .fetch_add(r_bytes.len() as u64, Ordering::Relaxed);
+    if let Some(len) = r_parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        state
+            .metrics
+            .bytes_transferred
+            .fetch_add(len, Ordering::Relaxed);
+    }
 
     let mut resp_builder = Response::builder().status(r_parts.status);
     for (name, val) in &r_parts.headers {
-        if is_hop_by_hop_header(name) || *name == header::CONTENT_LENGTH {
+        if is_hop_by_hop_header(name) {
             continue;
         }
         resp_builder = resp_builder.header(name, val);
     }
     resp_builder
-        .header(header::CONTENT_LENGTH, r_bytes.len())
-        .body(Full::new(r_bytes))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(r_body.boxed())
+        .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
-pub(super) fn plain_error_response(status: StatusCode, msg: &str) -> Response<Full<Bytes>> {
+pub(super) fn plain_error_response(status: StatusCode, msg: &str) -> Response<ProxyBody> {
     let bytes = Bytes::from(msg.as_bytes().to_vec());
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .header(header::CONTENT_LENGTH, bytes.len())
-        .body(Full::new(bytes))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(full_body(bytes))
+        .unwrap_or_else(|_| Response::new(empty_body()))
 }
 
 pub(super) fn is_hop_by_hop_header(name: &HeaderName) -> bool {

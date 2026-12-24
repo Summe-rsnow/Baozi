@@ -218,6 +218,7 @@ pub fn settings_view() -> impl IntoElement {
                                     "http://127.0.0.1:7890 或 socks5://127.0.0.1:7890",
                                     move |v| upstream_proxy_draft.set(v.to_owned()),
                                 )
+                                .auto_correct(false)
                                 .w(px(280.0)),
                             ))
                             .child(divider())
@@ -267,6 +268,7 @@ pub fn settings_view() -> impl IntoElement {
                                             "例如 C:\\Program Files (x86)\\Steam",
                                             move |v| steam_path_draft.set(v.to_owned()),
                                         )
+                                        .auto_correct(false)
                                         .w(px(240.0)),
                                     )
                                     .child(action_sm(
@@ -288,6 +290,7 @@ pub fn settings_view() -> impl IntoElement {
                                     "26501",
                                     move |v| port_draft.set(v.to_owned()),
                                 )
+                                .auto_correct(false)
                                 .tabular_nums()
                                 .w(px(120.0)),
                             ))
@@ -392,6 +395,7 @@ pub fn settings_view() -> impl IntoElement {
                                     "15",
                                     move |v| farming_max_conc_draft.set(v.to_owned()),
                                 )
+                                .auto_correct(false)
                                 .tabular_nums()
                                 .w(px(100.0)),
                             ))
@@ -404,6 +408,7 @@ pub fn settings_view() -> impl IntoElement {
                                     "5",
                                     move |v| farming_interval_draft.set(v.to_owned()),
                                 )
+                                .auto_correct(false)
                                 .tabular_nums()
                                 .w(px(100.0)),
                             )),

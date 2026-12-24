@@ -1,8 +1,8 @@
 {
   "name": "Baozi",
   "id": "com.xcmm.baozi",
-  "version": "1.4.0",
-  "build": 9,
+  "version": "1.5.0",
+  "build": 10,
   "singleInstance": true,
   "icon": "assets/icon.png",
   "appearance": "system",
@@ -18,5 +18,10 @@
       "style": "hidden",
       "height": 48
     }
+  },
+  "windows": {
+    "assets": [
+      "target/release/baozi-idler.exe"
+    ]
   }
 }
