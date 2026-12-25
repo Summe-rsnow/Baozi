@@ -246,7 +246,10 @@ pub(super) async fn handle_gm_xhr_request(
     {
         Ok(c) => c.to_bytes(),
         Err(err) => {
-            let status = if err.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+            let status = if err
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some()
+            {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST

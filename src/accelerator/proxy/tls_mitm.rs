@@ -226,7 +226,10 @@ pub(super) async fn handle_https_request(
     {
         Ok(c) => c.to_bytes(),
         Err(err) => {
-            let status = if err.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+            let status = if err
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some()
+            {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST
@@ -289,7 +292,10 @@ pub(super) async fn handle_https_request(
         .is_none_or(|len| len <= MAX_INJECTABLE_HTML_BYTES);
 
     // Stream non-HTML, non-200, or oversized responses directly without buffering in RAM.
-    if !(should_consider_inject && resp_parts.status == StatusCode::OK && is_html && declared_len_fits)
+    if !(should_consider_inject
+        && resp_parts.status == StatusCode::OK
+        && is_html
+        && declared_len_fits)
     {
         if let Some(len) = resp_parts
             .headers

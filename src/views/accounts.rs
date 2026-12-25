@@ -4,11 +4,16 @@
 //! - 顶部工具栏：搜索框 + 账号计数 + Steam 客户端运行状态
 //! - Steam 账号以清爽的竖版头像卡片网格呈现，支持按住拖动自由排序，并标记「上次登录」标签
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use bento::motion::{
     MotionToken, PRESS_SCALE, SWAP_MS, effective_duration_for, effective_scale, is_reduced_motion,
     trigger_layout_animation,
 };
 use nsh_base::{button as base_button, theme};
+use nsh_core::PointerEvents;
 use nsh_core::drag::{DragEvent, DragValue};
 use nsh_core::prelude::*;
 
@@ -139,7 +144,60 @@ fn toolbar() -> impl IntoElement {
         )
 }
 
+fn account_display_name(account: &SteamAccount) -> String {
+    if !account.remark.is_empty() {
+        account.remark.clone()
+    } else if !account.persona_name.is_empty() {
+        account.persona_name.clone()
+    } else {
+        account.account_name.clone()
+    }
+}
+
+fn find_drop_target(
+    frames: &HashMap<String, Bounds<Points>>,
+    dragged_id: &str,
+    ptr_x: f32,
+    ptr_y: f32,
+) -> Option<String> {
+    // 1. Prefer direct hit (expanded by half of `gap_3()` = 6pt for seamless gap drops)
+    let margin = 6.0;
+    for (id, b) in frames {
+        let left = b.origin.x.0 - margin;
+        let top = b.origin.y.0 - margin;
+        let right = b.origin.x.0 + b.size.width.0 + margin;
+        let bottom = b.origin.y.0 + b.size.height.0 + margin;
+        if ptr_x >= left && ptr_x <= right && ptr_y >= top && ptr_y <= bottom {
+            return if id == dragged_id {
+                None
+            } else {
+                Some(id.clone())
+            };
+        }
+    }
+
+    // 2. Otherwise snap to the nearest card center within a comfortable drag radius
+    let mut best: Option<(&String, f32)> = None;
+    for (id, b) in frames {
+        let cx = b.origin.x.0 + b.size.width.0 * 0.5;
+        let cy = b.origin.y.0 + b.size.height.0 * 0.5;
+        let dist = (ptr_x - cx).hypot(ptr_y - cy);
+        if dist <= 160.0 && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((id, dist));
+        }
+    }
+    best.and_then(|(id, _)| {
+        if id == dragged_id {
+            None
+        } else {
+            Some(id.clone())
+        }
+    })
+}
+
 fn accounts_grid_panel() -> impl IntoElement {
+    let card_frames: Rc<RefCell<HashMap<String, Bounds<Points>>>> =
+        Rc::new(RefCell::new(HashMap::new()));
     let drop_target = signal(Option::<String>::None);
     let (card_w, on_grid_layout) = bento::responsive::responsive_card_width_state(
         bento::responsive::CardGridSpec::portrait_tile(),
@@ -164,28 +222,164 @@ fn accounts_grid_panel() -> impl IntoElement {
                 move || !store::filtered_steam_accounts().is_empty(),
                 move || {
                     let on_layout = on_grid_layout.clone();
+                    let frames_for_grid = Rc::clone(&card_frames);
+                    let frames_grid_over = Rc::clone(&card_frames);
+                    let frames_grid_drop = Rc::clone(&card_frames);
+                    let frames_grid_cleanup = Rc::clone(&card_frames);
+                    cleanup(move || {
+                        frames_grid_cleanup.borrow_mut().clear();
+                        drop_target.set(None);
+                    });
                     view()
                         .w_full()
                         .on_layout(move |b: &Bounds<Points>| on_layout(b))
+                        .can_drop(|val: &DragValue| val.downcast_ref::<String>().is_some())
+                        .on_drag_over(move |e: &DragEvent| {
+                            let hit = e.value.downcast_ref::<String>().and_then(|src_id| {
+                                find_drop_target(
+                                    &frames_grid_over.borrow(),
+                                    src_id,
+                                    e.position.x.0,
+                                    e.position.y.0,
+                                )
+                            });
+                            if drop_target.get_untracked() != hit {
+                                drop_target.set(hit);
+                            }
+                        })
+                        .on_drag_leave(move |_: &DragEvent| {
+                            if drop_target.with_untracked(Option::is_some) {
+                                drop_target.set(None);
+                            }
+                        })
+                        .on_drop(move |e: &DragEvent| {
+                            let resolved = e.value.downcast_ref::<String>().and_then(|src_id| {
+                                find_drop_target(
+                                    &frames_grid_drop.borrow(),
+                                    src_id,
+                                    e.position.x.0,
+                                    e.position.y.0,
+                                )
+                                .map(|target_id| (src_id, target_id))
+                            });
+                            drop_target.set(None);
+                            if let Some((src_id, target_id)) = resolved {
+                                trigger_layout_animation(MotionToken::Layout);
+                                store::reorder_steam_account(src_id, &target_id);
+                            }
+                        })
                         .flex_row()
                         .flex_wrap()
                         .gap_3()
                         .child(each(
                             store::filtered_steam_accounts,
                             |acc| acc.steam_id64.clone(),
-                            move |acc_sig, _| account_portrait_card(acc_sig, card_w, drop_target),
+                            move |acc_sig, _| {
+                                account_portrait_card(
+                                    acc_sig,
+                                    card_w,
+                                    Rc::clone(&frames_for_grid),
+                                    drop_target,
+                                )
+                            },
                         ))
                 },
             )),
     )
 }
 
+fn account_card_drag_preview(acc_sig: ReadSignal<SteamAccount>) -> impl IntoElement {
+    view()
+        .pointer_events(PointerEvents::None)
+        .pt(px(8.0))
+        .pl(px(12.0))
+        .child(
+            view()
+                .test_id("account-drag-preview")
+                .w(px(184.0))
+                .p_2()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .rounded(move || radius_tier(RadiusTier::Lg))
+                .border_1()
+                .border_color(move || theme().primary)
+                .bg(move || surface_color(SurfaceRole::Raised))
+                .shadow_md()
+                .opacity(0.95)
+                .child(
+                    view()
+                        .size(px(36.0))
+                        .flex_shrink_0()
+                        .relative()
+                        .overflow_hidden()
+                        .rounded(move || radius_tier(RadiusTier::Md))
+                        .bg(move || surface_color(SurfaceRole::Inset))
+                        .items_center()
+                        .justify_center()
+                        .child(icons::svg_icon(icons::USER, 18.0, move || {
+                            text_color_role(TextRole::Secondary).opacity(0.55)
+                        }))
+                        .child(when(
+                            move || {
+                                let id = acc_sig.with(|a| a.steam_id64.clone());
+                                store::account_avatar_src(&id).is_some()
+                            },
+                            move || {
+                                image(move || {
+                                    let id = acc_sig.with(|a| a.steam_id64.clone());
+                                    store::account_avatar_src(&id)
+                                        .unwrap_or_else(|| nsh_core::element::ImageSrc::from(""))
+                                })
+                                .object_fit(ResizeMode::Cover)
+                                .fade_duration(0.0)
+                                .absolute()
+                                .inset_0()
+                                .w_full()
+                                .h_full()
+                            },
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(1.0))
+                        .child(
+                            text(move || acc_sig.with(account_display_name))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .number_of_lines(1)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(move || acc_sig.with(|a| a.account_name.clone()))
+                                .text_xs()
+                                .number_of_lines(1)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+}
+
 fn account_portrait_card(
     acc_sig: ReadSignal<SteamAccount>,
     card_w: Signal<f32>,
+    card_frames: Rc<RefCell<HashMap<String, Bounds<Points>>>>,
     drop_target: Signal<Option<String>>,
 ) -> impl IntoElement {
     let card_id = acc_sig.with_untracked(|a| a.steam_id64.clone());
+
+    let id_layout = card_id.clone();
+    let frames_layout = Rc::clone(&card_frames);
+    let id_cleanup = card_id.clone();
+    let frames_cleanup = Rc::clone(&card_frames);
+    cleanup(move || {
+        frames_cleanup.borrow_mut().remove(&id_cleanup);
+        if drop_target.with_untracked(|t| t.as_deref() == Some(id_cleanup.as_str())) {
+            drop_target.set(None);
+        }
+    });
 
     let id_can_drop = card_id.clone();
     let id_enter = card_id.clone();
@@ -200,7 +394,13 @@ fn account_portrait_card(
         .w(move || px(card_w.get()))
         .p_2p5()
         .gap_2()
-        .app_class("data-dragging:opacity-50 data-dragging:scale-95")
+        .app_class(move || {
+            Some(SharedString::from(if is_reduced_motion() {
+                "data-dragging:opacity-50"
+            } else {
+                "data-dragging:opacity-50 data-dragging:scale-95"
+            }))
+        })
         .bg(move || {
             let targeted = drop_target.with(|t| t.as_deref() == Some(id_bg.as_str()));
             if targeted {
@@ -222,7 +422,13 @@ fn account_portrait_card(
         .hover(|s| s.border_color(move || border_color(BorderRole::Focus)))
         .transition_colors()
         .duration(move || effective_duration_for(MotionToken::Hover))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            frames_layout
+                .borrow_mut()
+                .insert(id_layout.clone(), *bounds);
+        })
         .drag_value(DragValue::new(card_id))
+        .drag_preview(account_card_drag_preview(acc_sig))
         .can_drop(move |val: &DragValue| {
             val.downcast_ref::<String>()
                 .is_some_and(|src| src != &id_can_drop)
@@ -317,21 +523,11 @@ fn account_portrait_card(
                         .px(px(2.0))
                         .gap(px(2.0))
                         .child(
-                            text(move || {
-                                acc_sig.with(|a| {
-                                    if !a.remark.is_empty() {
-                                        a.remark.clone()
-                                    } else if !a.persona_name.is_empty() {
-                                        a.persona_name.clone()
-                                    } else {
-                                        a.account_name.clone()
-                                    }
-                                })
-                            })
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .number_of_lines(1)
-                            .text_color(move || theme().foreground),
+                            text(move || acc_sig.with(account_display_name))
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .number_of_lines(1)
+                                .text_color(move || theme().foreground),
                         )
                         .child(
                             text(move || acc_sig.with(|a| a.account_name.clone()))

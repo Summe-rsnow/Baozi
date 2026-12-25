@@ -6,7 +6,7 @@
 
 **轻量、原生的 Steam 加速、脚本注入、账号切换与自动挂卡工具**
 
-基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.11.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.2.0`** 构建，纯原生渲染，无 JavaScript 运行时开销。
+基于 **Rust + [NSH](https://github.com/longbridge/nsh) `0.11.0` + [Bento](https://github.com/Summe-rsnow/Bento) `v2.2.2`** 构建，纯原生渲染，无 JavaScript 运行时开销。
 
 <p>
   <a href="https://github.com/Summe-rsnow/Baozi/releases"><img src="https://img.shields.io/github/v/release/Summe-rsnow/Baozi?style=flat-square&label=Release&color=10b981" alt="Latest Release" /></a>

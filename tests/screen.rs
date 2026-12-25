@@ -223,6 +223,104 @@ fn drags_account_cards_to_reorder_and_shows_last_login_badge() -> Result<(), Str
 }
 
 #[test]
+fn dragging_account_card_shows_preview_supports_gap_drop_and_escape_cancel() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededAccountsTestApp>());
+    cfg.viewport = Size::new(Points(1040.0), Points(680.0));
+    cfg.environment.os = Os::Windows;
+    cfg.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("Baozi")?;
+    app.press("账号")?;
+    app.wait_for("Alpha")?;
+
+    let card_bounds = |app: &Headless, idx: usize| -> Result<nsh_core::Bounds<Points>, String> {
+        let id = app.screen().id(&format!("id:account-card >> nth={idx}"))?;
+        app.screen()
+            .layout_nodes()
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.bounds)
+            .ok_or_else(|| format!("missing bounds for account-card {idx}"))
+    };
+    let card_x = |app: &Headless, label: &str| -> Result<f32, String> {
+        let id = app
+            .screen()
+            .id(&format!("role:button[切换至 Steam 账号 {label}]"))?;
+        app.screen()
+            .layout_nodes()
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.bounds.origin.x.0)
+            .ok_or_else(|| format!("missing bounds for {label}"))
+    };
+
+    let c0 = card_bounds(&app, 0)?;
+    let c1 = card_bounds(&app, 1)?;
+    let gap_mid_x = (c0.origin.x.0 + c0.size.width.0 + c1.origin.x.0) * 0.5;
+    let alpha_x_before = card_x(&app, "Alpha")?;
+    let beta_x_before = card_x(&app, "Beta")?;
+    assert!(alpha_x_before < beta_x_before);
+
+    // 1. Mid-drag shows the floating drag preview overlay, and Escape cancels without reordering.
+    assert!(
+        app.screen().id("id:account-drag-preview").is_err(),
+        "drag preview must stay hidden before drag starts"
+    );
+    app.drag_and_hold(
+        "id:account-avatar >> nth=0",
+        point(px(c1.center().x.0 - c0.center().x.0), px(0.0)),
+        DragOptions::default(),
+    )?;
+    assert!(
+        app.screen().id("id:account-drag-preview").is_ok(),
+        "expected floating drag preview to be visible mid-drag"
+    );
+    let preview_id = app.screen().id("id:account-drag-preview")?;
+    let preview_bounds = app
+        .screen()
+        .layout_nodes()
+        .iter()
+        .find(|n| n.id == preview_id)
+        .map(|n| n.bounds)
+        .ok_or("drag preview bounds missing")?;
+    assert!(
+        preview_bounds.origin.x.0 > c0.origin.x.0,
+        "expected drag preview ({}) to follow pointer right of source card ({})",
+        preview_bounds.origin.x.0,
+        c0.origin.x.0
+    );
+
+    app.press_key("escape")?;
+    app.drop_held()?;
+    assert!(
+        app.screen().id("id:account-drag-preview").is_err(),
+        "drag preview must hide after Escape cancels drag"
+    );
+    assert!(
+        card_x(&app, "Alpha")? < card_x(&app, "Beta")?,
+        "Escape must cancel drag without reordering"
+    );
+
+    // 2. Dropping in the 12pt gap between Beta and Gamma snaps cleanly to Gamma and reorders.
+    let c2 = card_bounds(&app, 2)?;
+    let gap_12_x = c1.origin.x.0
+        + c1.size.width.0
+        + (c2.origin.x.0 - (c1.origin.x.0 + c1.size.width.0)) * 0.65;
+    assert!(gap_12_x > gap_mid_x);
+    app.drag(
+        "id:account-avatar >> nth=0",
+        point(px(gap_12_x - c0.center().x.0), px(0.0)),
+        DragOptions::default(),
+    )?;
+    assert!(
+        card_x(&app, "Alpha")? > card_x(&app, "Gamma")?,
+        "expected dropping in the gap nearest Gamma to move Alpha right of Gamma"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn account_card_avatar_fills_inner_width_symmetrically() -> Result<(), String> {
     let mut cfg = EngineConfig::new(Root::of::<nsh_app_baozi::SeededAccountsTestApp>());
     cfg.viewport = Size::new(Points(1040.0), Points(680.0));
