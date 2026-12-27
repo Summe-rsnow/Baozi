@@ -428,6 +428,17 @@ pub fn load(test_mode: bool) {
         }
     }
 
+    // Restore any stale Windows System Proxy snapshot left from a previous crash.
+    match crate::accelerator::cleanup_stale_sysproxy_on_startup() {
+        Ok(true) => {
+            notices().notify_warn("检测到上次异常退出残留的系统代理设置，已自动恢复");
+        }
+        Ok(false) => {}
+        Err(err) => {
+            log::warn!("failed to restore stale system proxy on startup: {err}");
+        }
+    }
+
     refresh_cert_status();
     refresh_steam_accounts();
 

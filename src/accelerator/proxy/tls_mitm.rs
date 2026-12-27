@@ -91,21 +91,29 @@ struct PooledSender {
     last_used: Instant,
 }
 
+struct UpstreamPoolInner {
+    idle: HashMap<PoolKey, VecDeque<PooledSender>>,
+    last_sweep: Instant,
+}
+
 /// Lightweight HTTP/1.1 keep-alive connection pool for upstream TLS tunnels.
 pub(crate) struct UpstreamConnPool {
-    idle: Mutex<HashMap<PoolKey, VecDeque<PooledSender>>>,
+    inner: Mutex<UpstreamPoolInner>,
 }
 
 impl UpstreamConnPool {
     pub(super) fn new() -> Self {
         Self {
-            idle: Mutex::new(HashMap::new()),
+            inner: Mutex::new(UpstreamPoolInner {
+                idle: HashMap::new(),
+                last_sweep: Instant::now(),
+            }),
         }
     }
 
     fn take(&self, key: &PoolKey) -> Option<SendRequest<Full<Bytes>>> {
-        let mut guard = self.idle.lock().ok()?;
-        let queue = guard.get_mut(key)?;
+        let mut guard = self.inner.lock().ok()?;
+        let queue = guard.idle.get_mut(key)?;
         let now = Instant::now();
         while let Some(entry) = queue.pop_front() {
             if now.saturating_duration_since(entry.last_used) <= POOL_IDLE_TTL
@@ -121,9 +129,20 @@ impl UpstreamConnPool {
         if sender.is_closed() {
             return;
         }
-        if let Ok(mut guard) = self.idle.lock() {
+        if let Ok(mut guard) = self.inner.lock() {
             let now = Instant::now();
-            let queue = guard.entry(key).or_default();
+            // Periodically sweep expired/closed entries across ALL hosts so idle keys don't leak.
+            if now.saturating_duration_since(guard.last_sweep) >= POOL_IDLE_TTL {
+                guard.idle.retain(|_, q| {
+                    q.retain(|e| {
+                        now.saturating_duration_since(e.last_used) <= POOL_IDLE_TTL
+                            && !e.sender.is_closed()
+                    });
+                    !q.is_empty()
+                });
+                guard.last_sweep = now;
+            }
+            let queue = guard.idle.entry(key).or_default();
             queue.retain(|e| {
                 now.saturating_duration_since(e.last_used) <= POOL_IDLE_TTL && !e.sender.is_closed()
             });
@@ -212,12 +231,16 @@ pub(super) async fn handle_https_request(
         &state.verified_connector
     };
 
-    let active_scripts: Vec<UserScript> = if state.script_injection_enabled.load(Ordering::Relaxed)
-    {
-        state.scripts.read().map(|g| g.clone()).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let active_scripts: Arc<Vec<UserScript>> =
+        if state.script_injection_enabled.load(Ordering::Relaxed) {
+            state
+                .scripts
+                .read()
+                .map(|g| Arc::clone(&*g))
+                .unwrap_or_else(|_| Arc::new(Vec::new()))
+        } else {
+            Arc::new(Vec::new())
+        };
 
     let (parts, req_body) = req.into_parts();
     let req_bytes = match Limited::new(req_body, MAX_BUFFERED_REQUEST_BYTES)

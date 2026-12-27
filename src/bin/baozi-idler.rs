@@ -74,6 +74,9 @@ mod win_steam {
 
                 let dll_wide = to_wide_null(&dll_path);
                 let module = LoadLibraryW(dll_wide.as_ptr());
+                // Immediately restore default DLL search order so subsequent loads cannot
+                // be hijacked from the Steam installation directory.
+                let _ = SetDllDirectoryW(std::ptr::null());
                 if module.is_null() {
                     return Err(format!(
                         "无法加载 steamclient64.dll ({})",
@@ -88,14 +91,14 @@ mod win_steam {
                 }
                 let create_interface: CreateInterfaceFn = std::mem::transmute(proc_ptr);
 
+                // Verified ISteamClient versions where vtable slots 0/1/2/4 match:
+                // 0: CreateSteamPipe, 1: BReleaseSteamPipe, 2: ConnectToGlobalUser, 4: ReleaseUser.
                 let versions: &[&[u8]] = &[
                     b"SteamClient021\0",
                     b"SteamClient020\0",
                     b"SteamClient019\0",
                     b"SteamClient018\0",
                     b"SteamClient017\0",
-                    b"SteamClient016\0",
-                    b"SteamClient015\0",
                 ];
 
                 let mut client = std::ptr::null_mut();
@@ -110,7 +113,8 @@ mod win_steam {
                 if client.is_null() {
                     let _ = FreeLibrary(module);
                     return Err(
-                        "无法创建 ISteamClient 接口，请确认 Steam 客户端版本正常".to_string()
+                        "未找到兼容的 ISteamClient 接口版本（需 SteamClient017–021），请确认 Steam 客户端版本"
+                            .to_string(),
                     );
                 }
 
@@ -215,27 +219,38 @@ mod win_steam {
     }
 
     fn locate_steamclient64(override_dir: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(dir) = override_dir {
-            if dir.is_file() {
-                if let Some(parent) = dir.parent() {
-                    candidates.push(parent.to_path_buf());
-                }
+        if let Some(raw_dir) = override_dir
+            && !raw_dir.as_os_str().is_empty()
+        {
+            let resolved_dir = if raw_dir.is_file() {
+                raw_dir.parent().map(Path::to_path_buf)
             } else {
-                candidates.push(dir.to_path_buf());
+                Some(raw_dir.to_path_buf())
+            };
+            let Some(dir) = resolved_dir else {
+                return Err(format!("指定的 Steam 路径无效：{}", raw_dir.display()));
+            };
+            let dll = dir.join("steamclient64.dll");
+            if dll.is_file() {
+                return Ok((dir, dll));
             }
+            return Err(format!(
+                "指定的 Steam 路径下未找到 steamclient64.dll：{}",
+                dir.display()
+            ));
         }
-        candidates.extend([
+
+        let candidates = [
             PathBuf::from(r"C:\Program Files (x86)\Steam"),
             PathBuf::from(r"C:\Program Files\Steam"),
             PathBuf::from(r"D:\Steam"),
             PathBuf::from(r"D:\Program Files (x86)\Steam"),
             PathBuf::from(r"E:\Steam"),
-        ]);
+        ];
 
         for dir in candidates {
             let dll = dir.join("steamclient64.dll");
-            if dll.exists() {
+            if dll.is_file() {
                 return Ok((dir, dll));
             }
         }

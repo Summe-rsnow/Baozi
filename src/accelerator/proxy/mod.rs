@@ -17,6 +17,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use tokio::sync::Semaphore;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::scripts::UserScript;
@@ -26,9 +27,15 @@ use super::config::{AcceleratorConfig, ProxyMode, normalize_host};
 use super::upstream::UpstreamProxy;
 use super::{ProxyLogEntry, ProxyStats};
 
-pub(crate) use server::{run_hosts443_server, run_system_proxy_server};
 #[cfg(test)]
-pub(crate) use server::{serve_system_proxy_io, serve_tls_reverse_proxy_io};
+pub(crate) use gm_xhr::{execute_gm_xhr_for_test, validate_gm_xhr_url};
+#[cfg(test)]
+pub(crate) use http_forward::copy_bidirectional_idle;
+#[cfg(test)]
+pub(crate) use server::{
+    MAX_CONCURRENT_PROXY_CONNS, serve_system_proxy_io, serve_tls_reverse_proxy_io,
+};
+pub(crate) use server::{run_hosts443_server, run_system_proxy_server};
 #[cfg(test)]
 pub(crate) use tls_mitm::{
     capture_steam_session_from_headers, capture_steam_session_from_set_cookies, decompress_body,
@@ -94,7 +101,7 @@ impl ProxyMetrics {
 pub(crate) struct ProxyState {
     pub config: AcceleratorConfig,
     pub script_injection_enabled: Arc<AtomicBool>,
-    pub scripts: Arc<RwLock<Vec<UserScript>>>,
+    pub scripts: Arc<RwLock<Arc<Vec<UserScript>>>>,
     pub gm_xhr_token: String,
     pub allow_private_proxy_targets: bool,
     pub tls_acceptor: TlsAcceptor,
@@ -102,6 +109,7 @@ pub(crate) struct ProxyState {
     pub insecure_connector: TlsConnector,
     pub upstream_pool: Arc<tls_mitm::UpstreamConnPool>,
     pub upstream_proxy: Option<UpstreamProxy>,
+    pub conn_limit: Arc<Semaphore>,
     pub metrics: Arc<ProxyMetrics>,
     pub logs: Arc<Mutex<VecDeque<ProxyLogEntry>>>,
     /// Passively captured `(steamLoginSecure, sessionid)` from `steamcommunity.com` requests
@@ -170,7 +178,7 @@ impl ProxyState {
         let gm_xhr_token = generate_session_token()?;
 
         let script_injection_enabled = Arc::new(AtomicBool::new(config.enable_script_injection));
-        let scripts = Arc::new(RwLock::new(scripts));
+        let scripts = Arc::new(RwLock::new(Arc::new(scripts)));
 
         Ok(Self {
             config,
@@ -183,6 +191,7 @@ impl ProxyState {
             insecure_connector: TlsConnector::from(Arc::new(insecure_cfg)),
             upstream_pool: Arc::new(tls_mitm::UpstreamConnPool::new()),
             upstream_proxy,
+            conn_limit: Arc::new(Semaphore::new(server::MAX_CONCURRENT_PROXY_CONNS)),
             metrics,
             logs,
             captured_steam_session: Arc::new(Mutex::new(None)),

@@ -2,14 +2,14 @@
 
 use std::future::Future;
 use std::io::Read;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use http::{Request, StatusCode, header};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
@@ -83,12 +83,9 @@ pub fn fetch_card_drop_games_cancellable(
     }
 
     let proxy = UpstreamProxy::parse(upstream_proxy)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("初始化网络运行时失败：{e}"))?;
+    let rt = shared_runtime()?;
 
-    let connector = build_tls_connector()?;
+    let connector = shared_tls_connector()?;
     let cookie = session.cookie_header();
 
     let base_path = match session.steam_id64() {
@@ -103,7 +100,7 @@ pub fn fetch_card_drop_games_cancellable(
         let first_url = format!("{base_path}?l=english&p=1");
         let (resolved_base, first_html) = fetch_badges_page_following_redirects(
             proxy.as_ref(),
-            &connector,
+            connector,
             &first_url,
             &cookie,
             cancel_ref,
@@ -145,7 +142,7 @@ pub fn fetch_card_drop_games_cancellable(
             let page_path = format!("{resolved_base}?l=english&p={page}");
             let mut attempt_result = fetch_badges_page_following_redirects(
                 proxy.as_ref(),
-                &connector,
+                connector,
                 &page_path,
                 &cookie,
                 cancel_ref,
@@ -168,7 +165,7 @@ pub fn fetch_card_drop_games_cancellable(
                 }
                 attempt_result = fetch_badges_page_following_redirects(
                     proxy.as_ref(),
-                    &connector,
+                    connector,
                     &page_path,
                     &cookie,
                     cancel_ref,
@@ -231,12 +228,9 @@ pub fn fetch_single_game_drops_cancellable(
     }
 
     let proxy = UpstreamProxy::parse(upstream_proxy)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("初始化网络运行时失败：{e}"))?;
+    let rt = shared_runtime()?;
 
-    let connector = build_tls_connector()?;
+    let connector = shared_tls_connector()?;
     let cookie = session.cookie_header();
 
     let path = match session.steam_id64() {
@@ -248,7 +242,7 @@ pub fn fetch_single_game_drops_cancellable(
     rt.block_on(async move {
         let (_, html) = fetch_badges_page_following_redirects(
             proxy.as_ref(),
-            &connector,
+            connector,
             &path,
             &cookie,
             cancel.as_deref(),
@@ -265,17 +259,37 @@ pub fn fetch_single_game_drops_cancellable(
     })
 }
 
-fn build_tls_connector() -> Result<TlsConnector, String> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS 配置失败：{e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(cfg)))
+fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("baozi-badges")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("初始化网络运行时失败：{e}"))
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+fn shared_tls_connector() -> Result<&'static TlsConnector, String> {
+    static CONNECTOR: OnceLock<Result<TlsConnector, String>> = OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let cfg = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("TLS 配置失败：{e}"))?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Ok(TlsConnector::from(Arc::new(cfg)))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 async fn fetch_badges_page_following_redirects(
@@ -304,12 +318,12 @@ async fn fetch_badges_page_following_redirects(
         if status.is_redirection()
             && let Some(loc) = location
         {
-            if loc.contains("/login") {
+            let next_path = extract_path_and_query(&loc)?;
+            if next_path.contains("/login") {
                 return Err(
                     "Steam 会话未登录或已过期，请先重新捕获/粘贴 steamLoginSecure".to_string(),
                 );
             }
-            let next_path = extract_path_and_query(&loc);
             base_path = next_path
                 .split('?')
                 .next()
@@ -457,15 +471,19 @@ async fn https_get_steamcommunity(
         Duration::from_secs(15).min(remaining_budget),
         cancel,
         "读取 Steam 徽章页响应体超时",
-        resp.into_body().collect(),
+        Limited::new(resp.into_body(), MAX_BADGE_PAGE_BYTES).collect(),
     )
     .await?
-    .map_err(|e| format!("读取响应体失败：{e}"))?
+    .map_err(|e| {
+        if e.downcast_ref::<http_body_util::LengthLimitError>()
+            .is_some()
+        {
+            "Steam 徽章页响应体超出大小限制".to_string()
+        } else {
+            format!("读取响应体失败：{e}")
+        }
+    })?
     .to_bytes();
-
-    if raw_bytes.len() > MAX_BADGE_PAGE_BYTES {
-        return Err("Steam 徽章页响应体超出大小限制".to_string());
-    }
 
     let decoded = if is_gzip {
         let mut dec = GzDecoder::new(&raw_bytes[..]).take((MAX_BADGE_PAGE_BYTES + 1) as u64);
@@ -489,18 +507,42 @@ async fn https_get_steamcommunity(
     Ok((status, location, text))
 }
 
-fn extract_path_and_query(location: &str) -> String {
-    if let Ok(parsed) = url::Url::parse(location) {
-        let mut s = parsed.path().to_string();
-        if let Some(q) = parsed.query() {
-            s.push('?');
-            s.push_str(q);
-        }
-        return s;
+pub(super) fn extract_path_and_query(location: &str) -> Result<String, String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.contains('\\')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err("拒绝不安全的 Steam 徽章页重定向地址".to_string());
     }
-    if location.starts_with('/') {
-        location.to_string()
-    } else {
-        format!("/{location}")
+    let base = url::Url::parse("https://steamcommunity.com/")
+        .map_err(|_| "无效的 Steam 基准 URL".to_string())?;
+    let parsed = base
+        .join(trimmed)
+        .map_err(|_| "无法解析 Steam 徽章页重定向地址".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("拒绝降级至非 HTTPS 的 Steam 徽章页重定向".to_string());
     }
+    if !parsed
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("steamcommunity.com"))
+    {
+        return Err("拒绝跨站 Steam 徽章页重定向（避免泄露登录 Cookie）".to_string());
+    }
+    if parsed.port().is_some() && parsed.port() != Some(443) {
+        return Err("拒绝非 443 端口的 Steam 徽章页重定向".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("拒绝包含凭据的 Steam 徽章页重定向".to_string());
+    }
+    let mut s = parsed.path().to_string();
+    if !s.starts_with('/') {
+        s.insert(0, '/');
+    }
+    if let Some(q) = parsed.query() {
+        s.push('?');
+        s.push_str(q);
+    }
+    Ok(s)
 }

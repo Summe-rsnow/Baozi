@@ -161,10 +161,13 @@ pub fn uninstall_root_ca() {
 
 pub fn open_cert_directory() {
     let dir = cert_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Err(err) = open_directory(&dir) {
-        notices().notify_bad(format!("打开证书目录失败：{err}"));
-    }
+    spawn(async move {
+        let dir_for_create = dir.clone();
+        let _ = blocking(move || std::fs::create_dir_all(&dir_for_create)).await;
+        if let Err(err) = open_directory(&dir) {
+            notices().notify_bad(format!("打开证书目录失败：{err}"));
+        }
+    });
 }
 
 pub fn cleanup_stale_hosts_manual() {

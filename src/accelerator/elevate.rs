@@ -88,23 +88,14 @@ pub fn run_elevated_helper(args: &[String]) -> Option<i32> {
 
 pub(crate) fn request_write_hosts(domains: &[String]) -> Result<(), String> {
     let hosts_path = hosts::system_hosts_path();
-    let original = fs::read_to_string(&hosts_path).unwrap_or_default();
+    let original = hosts::read_hosts_file(&hosts_path)?;
     let updated = hosts::apply_hosts_block(&original, domains);
     elevated_replace_hosts_file("write-hosts", &hosts_path, &updated)
 }
 
 pub(crate) fn request_clear_hosts() -> Result<(), String> {
     let hosts_path = hosts::system_hosts_path();
-    let original = match fs::read_to_string(&hosts_path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(format!(
-                "Failed to read hosts file {} before elevated cleanup: {e}",
-                hosts_path.display()
-            ));
-        }
-    };
+    let original = hosts::read_hosts_file(&hosts_path)?;
     if !hosts::has_baozi_hosts_block(&original) {
         return Ok(());
     }
@@ -196,12 +187,38 @@ fn elevated_run_icacls(action: &str, _icacls_args: &[&str]) -> Result<(), String
     ))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn system32_binary(relative_path: &str) -> PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    PathBuf::from(root).join("System32").join(relative_path)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn powershell_exe_path() -> PathBuf {
+    system32_binary(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn certutil_exe_path() -> PathBuf {
+    system32_binary("certutil.exe")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn icacls_exe_path() -> PathBuf {
+    system32_binary("icacls.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn whoami_exe_path() -> PathBuf {
+    system32_binary("whoami.exe")
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn current_user_sid_windows() -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let output = std::process::Command::new("whoami")
+    let output = std::process::Command::new(whoami_exe_path())
         .args(["/user", "/fo", "csv", "/nh"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -234,11 +251,17 @@ pub(crate) fn parse_whoami_user_sid(csv_output: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn run_hidden_powershell_uac(action: &str, ps_cmd: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const ELEVATED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-    let output = std::process::Command::new("powershell")
+#[cfg(target_os = "windows")]
+fn run_hidden_powershell_uac(action: &str, ps_cmd: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const MAX_CAPTURED_STDERR: usize = 64 * 1024;
+
+    let mut child = std::process::Command::new(powershell_exe_path())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -247,18 +270,71 @@ fn run_hidden_powershell_uac(action: &str, ps_cmd: &str) -> Result<(), String> {
             "-Command",
             ps_cmd,
         ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| format!("Failed to launch PowerShell UAC prompt: {e}"))?;
 
-    if output.status.success() {
+    // Drain stderr concurrently before polling `try_wait()` so >4 KiB output cannot deadlock the child.
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if captured.len() < MAX_CAPTURED_STDERR {
+                    let take = n.min(MAX_CAPTURED_STDERR - captured.len());
+                    captured.extend_from_slice(&chunk[..take]);
+                }
+            }
+            String::from_utf8_lossy(&captured).into_owned()
+        })
+    });
+
+    let deadline = std::time::Instant::now() + ELEVATED_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stderr_handle {
+                        let _ = handle.join();
+                    }
+                    return Err(format!(
+                        "Elevated `{action}` timed out after {}s",
+                        ELEVATED_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stderr_handle {
+                    let _ = handle.join();
+                }
+                return Err(format!("Failed waiting for elevated `{action}`: {e}"));
+            }
+        }
+    };
+
+    let stderr_buf = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    if status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         Err(format!(
             "Elevated `{action}` cancelled or failed (exit {:?}): {}",
-            output.status.code(),
-            stderr.trim()
+            status.code(),
+            stderr_buf.trim()
         ))
     }
 }
@@ -297,10 +373,10 @@ fn quote_windows_arg(raw: &str) -> String {
     out
 }
 
-/// Builds a tiny, self-contained PowerShell script that atomically copies the staged hosts
-/// bytes into the system hosts file without altering line endings or encoding, and optionally
-/// grants Modify (`M`) permission to the calling Windows user SID so future toggle/cleanup calls
-/// require zero UAC prompts.
+/// Builds a tiny, self-contained PowerShell script that stages the updated hosts bytes
+/// in a sibling temporary file and atomically replaces the system hosts file (keeping a
+/// `.baozi.bak` backup when replacing an existing file), and optionally grants Modify (`M`)
+/// permission to the calling Windows user SID.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_hosts_copy_script(
     staged_hosts: &Path,
@@ -311,13 +387,30 @@ pub(crate) fn build_hosts_copy_script(
     let dst = ps_single_quote(&hosts_path.to_string_lossy());
     let mut script = format!(
         "$ErrorActionPreference = 'Stop'\r\n\
-         if (Test-Path -LiteralPath '{dst}') {{ try {{ [System.IO.File]::SetAttributes('{dst}', [System.IO.FileAttributes]::Normal) }} catch {{}} }}\r\n\
-         [System.IO.File]::Copy('{src}', '{dst}', $true)\r\n"
+         $dst = '{dst}'\r\n\
+         $dir = [System.IO.Path]::GetDirectoryName($dst)\r\n\
+         $tmp = [System.IO.Path]::Combine($dir, 'hosts.baozi.tmp')\r\n\
+         $bak = [System.IO.Path]::Combine($dir, 'hosts.baozi.bak')\r\n\
+         try {{\r\n\
+           [System.IO.File]::Copy('{src}', $tmp, $true)\r\n\
+           if (Test-Path -LiteralPath $dst) {{\r\n\
+             try {{ [System.IO.File]::SetAttributes($dst, [System.IO.FileAttributes]::Normal) }} catch {{}}\r\n\
+             if (Test-Path -LiteralPath $bak) {{\r\n\
+               try {{ [System.IO.File]::SetAttributes($bak, [System.IO.FileAttributes]::Normal) }} catch {{}}\r\n\
+             }}\r\n\
+             [System.IO.File]::Replace($tmp, $dst, $bak, $true)\r\n\
+           }} else {{\r\n\
+             [System.IO.File]::Move($tmp, $dst)\r\n\
+           }}\r\n\
+         }} finally {{\r\n\
+           if (Test-Path -LiteralPath $tmp) {{ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }}\r\n\
+         }}\r\n"
     );
     if let Some(sid) = grant_user_sid {
         let sid_escaped = ps_single_quote(sid);
+        let icacls = ps_single_quote(&icacls_exe_path().to_string_lossy());
         script.push_str(&format!(
-            "try {{ & icacls.exe '{dst}' /grant '*{sid_escaped}:(M)' | Out-Null }} catch {{}}\r\n"
+            "try {{ & '{icacls}' '{dst}' /grant '*{sid_escaped}:(M)' | Out-Null }} catch {{}}\r\n"
         ));
     }
     script
@@ -337,8 +430,9 @@ pub(crate) fn build_elevated_powershell_script_command(script_path: &Path) -> St
         quote_windows_arg(&script_path.to_string_lossy()),
     ];
     let arg_str = ps_single_quote(&win_args.join(" "));
+    let ps_exe = ps_single_quote(&powershell_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{ps_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
@@ -347,8 +441,9 @@ pub(crate) fn build_elevated_powershell_script_command(script_path: &Path) -> St
 pub(crate) fn build_elevated_certutil_command(certutil_args: &[&str]) -> String {
     let win_args: Vec<String> = certutil_args.iter().map(|a| quote_windows_arg(a)).collect();
     let arg_str = ps_single_quote(&win_args.join(" "));
+    let certutil_exe = ps_single_quote(&certutil_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath 'certutil.exe' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{certutil_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
@@ -357,8 +452,9 @@ pub(crate) fn build_elevated_certutil_command(certutil_args: &[&str]) -> String 
 pub(crate) fn build_elevated_icacls_command(icacls_args: &[&str]) -> String {
     let win_args: Vec<String> = icacls_args.iter().map(|a| quote_windows_arg(a)).collect();
     let arg_str = ps_single_quote(&win_args.join(" "));
+    let icacls_exe = ps_single_quote(&icacls_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath 'icacls.exe' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{icacls_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
@@ -425,7 +521,10 @@ mod tests {
             ps_body.contains("John O''Brien"),
             "must escape apostrophes: {ps_body}"
         );
-        assert!(ps_body.contains("[System.IO.File]::Copy("));
+        assert!(ps_body.contains("[System.IO.File]::Replace($tmp, $dst, $bak, $true)"));
+        assert!(ps_body.contains("SetAttributes($bak, [System.IO.FileAttributes]::Normal)"));
+        assert!(ps_body.contains("hosts.baozi.tmp"));
+        assert!(ps_body.contains("hosts.baozi.bak"));
         assert!(
             !ps_body.contains("/grant"),
             "must not grant permanent hosts Modify ACL by default: {ps_body}"
@@ -438,8 +537,8 @@ mod tests {
 
         let launch_cmd = build_elevated_powershell_script_command(script);
         assert!(
-            launch_cmd.contains("-FilePath 'powershell.exe'"),
-            "must launch powershell.exe instead of current_exe to prevent duplicate GUI windows: {launch_cmd}"
+            launch_cmd.contains(r"WindowsPowerShell\v1.0\powershell.exe'"),
+            "must launch absolute powershell.exe path instead of current_exe: {launch_cmd}"
         );
         assert!(launch_cmd.contains("-WindowStyle Hidden"));
         assert!(launch_cmd.contains("John O''Brien"));
@@ -449,13 +548,13 @@ mod tests {
             "Root",
             r"C:\Users\John O'Brien\AppData\Local\Baozi\certs\baozi-root-ca.crt",
         ]);
-        assert!(cert_cmd.contains("-FilePath 'certutil.exe'"));
+        assert!(cert_cmd.contains(r"System32\certutil.exe'"));
         assert!(cert_cmd.contains("-WindowStyle Hidden"));
         assert!(cert_cmd.contains("John O''Brien"));
 
         let reset_cmd =
             build_elevated_icacls_command(&[r"C:\Windows\System32\drivers\etc\hosts", "/reset"]);
-        assert!(reset_cmd.contains("-FilePath 'icacls.exe'"));
+        assert!(reset_cmd.contains(r"System32\icacls.exe'"));
         assert!(reset_cmd.contains("/reset"));
     }
 

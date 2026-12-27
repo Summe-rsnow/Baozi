@@ -20,7 +20,10 @@ use super::elevate;
 use super::hosts::{self, clear_system_hosts, write_system_hosts};
 use super::proxy::{ProxyMetrics, ProxyState, run_hosts443_server, run_system_proxy_server};
 use super::stats::{ProxyLogEntry, ProxyStats};
-use super::sysproxy::{SystemProxySnapshot, enable_system_proxy, restore_system_proxy};
+use super::sysproxy::{
+    SystemProxySnapshot, clear_system_proxy_snapshot, enable_system_proxy,
+    persist_system_proxy_snapshot, restore_system_proxy, snapshot_system_proxy,
+};
 
 struct RunningSession {
     mode: ProxyMode,
@@ -50,10 +53,11 @@ impl AcceleratorEngineInner {
         session.runtime.shutdown_timeout(Duration::from_secs(2));
 
         let mut errors = Vec::new();
-        if let Some(ref snap) = session.sysproxy_snapshot
-            && let Err(err) = restore_system_proxy(snap)
-        {
-            errors.push(err);
+        if let Some(ref snap) = session.sysproxy_snapshot {
+            match restore_system_proxy(snap) {
+                Ok(()) => clear_system_proxy_snapshot(),
+                Err(err) => errors.push(err),
+            }
         }
         if session.hosts_applied
             && let Err(err) = clear_system_hosts()
@@ -205,9 +209,31 @@ impl AcceleratorEngine {
                         .map_err(|e| format!("无法监听系统代理端口 {addr}: {e}"))
                 })?;
 
+                let pre_snap = match snapshot_system_proxy() {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        drop(listener);
+                        runtime.shutdown_timeout(Duration::from_secs(1));
+                        return Err(err);
+                    }
+                };
+                if let Err(err) = persist_system_proxy_snapshot(&pre_snap) {
+                    drop(listener);
+                    runtime.shutdown_timeout(Duration::from_secs(1));
+                    return Err(err);
+                }
+
                 let snapshot = match enable_system_proxy(config.system_proxy_port) {
                     Ok(snap) => snap,
                     Err(err) => {
+                        match restore_system_proxy(&pre_snap) {
+                            Ok(()) => clear_system_proxy_snapshot(),
+                            Err(restore_err) => {
+                                log::warn!(
+                                    "Failed to rollback partial system proxy change (keeping recovery snapshot): {restore_err}"
+                                );
+                            }
+                        }
                         drop(listener);
                         runtime.shutdown_timeout(Duration::from_secs(1));
                         return Err(err);
@@ -263,7 +289,7 @@ impl AcceleratorEngine {
                 .script_injection_enabled
                 .store(enabled, std::sync::atomic::Ordering::Relaxed);
             if let Ok(mut list) = session.state.scripts.write() {
-                *list = scripts;
+                *list = Arc::new(scripts);
             }
         }
     }
@@ -342,6 +368,11 @@ impl AcceleratorEngine {
     /// Removes any stale `# Baozi-Start`..`# Baozi-End` hosts block left from an earlier crash.
     pub fn cleanup_stale_hosts_on_startup() -> Result<bool, String> {
         hosts::cleanup_stale_hosts_on_startup()
+    }
+
+    /// Restores any stale system proxy snapshot left from an unclean previous exit.
+    pub fn cleanup_stale_sysproxy_on_startup() -> Result<bool, String> {
+        super::sysproxy::cleanup_stale_sysproxy_on_startup()
     }
 
     /// Entry-point hook for on-demand UAC helper invocations (`--baozi-elevated ...`).

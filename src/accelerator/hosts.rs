@@ -2,8 +2,9 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::elevate;
 
@@ -113,18 +114,134 @@ pub fn remove_hosts_block(original: &str) -> String {
     }
 }
 
+/// Reads the hosts file, treating only `ErrorKind::NotFound` as empty so
+/// transient locks, permission errors, or invalid UTF-8 never wipe the file.
+pub(crate) fn read_hosts_file(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!(
+            "Failed to read hosts file {}: {err}",
+            path.display()
+        )),
+    }
+}
+
+/// Atomically replaces `path` via a unique sibling temp file and OS atomic rename/replace.
+/// Falls back to direct `fs::write` only when rename fails with a non-permission error
+/// (for instance, when AV software holds a read/write-shared handle without delete sharing).
+pub(crate) fn write_hosts_file_atomic(path: &Path, content: &str) -> io::Result<()> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hosts");
+    let pid = std::process::id();
+
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for _ in 0..16 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("{file_name}.baozi.{pid}.{seq}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(f);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Failed to allocate unique temporary hosts file",
+        ));
+    };
+
+    if let Err(err) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(file);
+
+    match replace_file_atomic(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                return Err(err);
+            }
+            fs::write(path, content)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let src_wide: Vec<u16> = src
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_wide: Vec<u16> = dst
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src_wide.as_ptr(),
+            dst_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::rename(src, dst)
+}
+
 /// Writes the managed Baozi hosts block for `domains` into the system hosts file,
 /// triggering on-demand UAC elevation if direct write fails with permission denied.
 pub fn write_system_hosts(domains: &[String]) -> Result<(), String> {
     let path = system_hosts_path();
-    let original = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read hosts file {}: {e}", path.display()))?;
+    let original = read_hosts_file(&path)?;
     let updated = apply_hosts_block(&original, domains);
     if updated == original {
         return Ok(());
     }
 
-    match fs::write(&path, &updated) {
+    match write_hosts_file_atomic(&path, &updated) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             elevate::request_write_hosts(domains)
@@ -140,23 +257,14 @@ pub fn write_system_hosts(domains: &[String]) -> Result<(), String> {
 /// Returns `Ok(true)` if a block existed and was removed, or `Ok(false)` if already clean.
 pub fn clear_system_hosts() -> Result<bool, String> {
     let path = system_hosts_path();
-    let original = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(format!(
-                "Failed to read hosts file {}: {err}",
-                path.display()
-            ));
-        }
-    };
+    let original = read_hosts_file(&path)?;
 
     if !has_baozi_hosts_block(&original) {
         return Ok(false);
     }
 
     let cleaned = remove_hosts_block(&original);
-    match fs::write(&path, &cleaned) {
+    match write_hosts_file_atomic(&path, &cleaned) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             elevate::request_clear_hosts()?;
@@ -183,25 +291,21 @@ pub fn restore_system_hosts_permissions() -> Result<(), String> {
 /// Direct (already-elevated) write used by `elevate::run_elevated_helper`.
 pub(crate) fn write_system_hosts_direct(domains: &[String]) -> Result<(), String> {
     let path = system_hosts_path();
-    let original = fs::read_to_string(&path).unwrap_or_default();
+    let original = read_hosts_file(&path)?;
     let updated = apply_hosts_block(&original, domains);
-    fs::write(&path, updated)
+    write_hosts_file_atomic(&path, &updated)
         .map_err(|e| format!("Elevated write to {} failed: {e}", path.display()))
 }
 
 /// Direct (already-elevated) clear used by `elevate::run_elevated_helper`.
 pub(crate) fn clear_system_hosts_direct() -> Result<(), String> {
     let path = system_hosts_path();
-    let original = match fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Elevated read of {} failed: {e}", path.display())),
-    };
+    let original = read_hosts_file(&path)?;
     if !has_baozi_hosts_block(&original) {
         return Ok(());
     }
     let cleaned = remove_hosts_block(&original);
-    fs::write(&path, cleaned)
+    write_hosts_file_atomic(&path, &cleaned)
         .map_err(|e| format!("Elevated cleanup of {} failed: {e}", path.display()))
 }
 

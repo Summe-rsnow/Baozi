@@ -88,9 +88,9 @@ impl UpstreamProxy {
         let username = if parsed.username().is_empty() {
             None
         } else {
-            Some(parsed.username().to_string())
+            Some(percent_decode_userinfo(parsed.username()))
         };
-        let password = parsed.password().map(ToString::to_string);
+        let password = parsed.password().map(percent_decode_userinfo);
 
         Ok(Some(Self {
             scheme,
@@ -123,10 +123,60 @@ impl UpstreamProxy {
             self.host.clone()
         };
         match (&self.username, &self.password) {
-            (Some(u), Some(p)) => format!("{scheme}://{u}:{p}@{host_part}:{}", self.port),
-            (Some(u), None) => format!("{scheme}://{u}@{host_part}:{}", self.port),
+            (Some(u), Some(p)) => format!(
+                "{scheme}://{}:{}@{host_part}:{}",
+                percent_encode_userinfo(u),
+                percent_encode_userinfo(p),
+                self.port
+            ),
+            (Some(u), None) => format!(
+                "{scheme}://{}@{host_part}:{}",
+                percent_encode_userinfo(u),
+                self.port
+            ),
             _ => format!("{scheme}://{host_part}:{}", self.port),
         }
+    }
+}
+
+fn percent_encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn percent_decode_userinfo(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

@@ -181,3 +181,35 @@ fn parses_single_gamecard_html_remaining_zero_login_and_error() {
     assert!(!p4.login_required);
     assert_eq!(p4.cards_remaining, None);
 }
+
+#[test]
+fn badge_redirect_parser_accepts_same_origin_https_and_rejects_unsafe_targets() {
+    assert_eq!(
+        http::extract_path_and_query("/profiles/76561198000000001/badges/?p=2").unwrap(),
+        "/profiles/76561198000000001/badges/?p=2"
+    );
+    assert_eq!(
+        http::extract_path_and_query("https://steamcommunity.com/my/badges/?l=english").unwrap(),
+        "/my/badges/?l=english"
+    );
+    assert_eq!(
+        http::extract_path_and_query("badges/?p=3").unwrap(),
+        "/badges/?p=3"
+    );
+
+    for bad in [
+        "",
+        "//evil.com/badges/",
+        "https://evil.com/badges/",
+        "http://steamcommunity.com/my/badges/",
+        "https://steamcommunity.com:8443/my/badges/",
+        "https://user:pass@steamcommunity.com/my/badges/",
+        "javascript:alert(1)",
+        "/\\evil.com/badges/",
+    ] {
+        assert!(
+            http::extract_path_and_query(bad).is_err(),
+            "must reject unsafe redirect `{bad}`"
+        );
+    }
+}

@@ -770,3 +770,268 @@ fn captures_steam_session_from_multi_cookie_and_set_cookie_headers() {
         ))
     );
 }
+
+#[test]
+fn read_hosts_file_propagates_non_not_found_errors_and_treats_missing_as_empty() {
+    let missing = unique_temp_dir("missing-hosts").join("hosts");
+    assert_eq!(hosts::read_hosts_file(&missing).unwrap(), "");
+
+    let dir = unique_temp_dir("invalid-utf8-hosts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad_file = dir.join("hosts");
+    std::fs::write(&bad_file, [0xff_u8, 0xfe, 0x00, 0x80]).unwrap();
+    assert!(
+        hosts::read_hosts_file(&bad_file).is_err(),
+        "non-UTF-8 hosts file must return Err instead of wiping hosts"
+    );
+    assert!(
+        hosts::read_hosts_file(&dir).is_err(),
+        "reading a directory as hosts must return Err"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sysproxy_snapshot_persists_loads_and_clears() {
+    let dir = unique_temp_dir("sysproxy-snap");
+    let snap_path = dir.join("sysproxy-snapshot.json");
+    assert_eq!(sysproxy::load_snapshot_from_path(&snap_path).unwrap(), None);
+
+    let snap = SystemProxySnapshot {
+        proxy_enable: 1,
+        proxy_server: Some("127.0.0.1:7890".to_string()),
+        proxy_override: Some("localhost;<local>".to_string()),
+    };
+    sysproxy::persist_snapshot_to_path(&snap_path, &snap).unwrap();
+    assert_eq!(
+        sysproxy::load_snapshot_from_path(&snap_path).unwrap(),
+        Some(snap)
+    );
+
+    // Overwriting an existing snapshot atomically replaces it without leaving .tmp files.
+    let snap2 = SystemProxySnapshot {
+        proxy_enable: 0,
+        proxy_server: None,
+        proxy_override: Some("localhost".to_string()),
+    };
+    sysproxy::persist_snapshot_to_path(&snap_path, &snap2).unwrap();
+    assert_eq!(
+        sysproxy::load_snapshot_from_path(&snap_path).unwrap(),
+        Some(snap2)
+    );
+    let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "atomic snapshot persist must not leave .tmp files: {leftover_tmps:?}"
+    );
+
+    sysproxy::clear_snapshot_at_path(&snap_path);
+    assert_eq!(sysproxy::load_snapshot_from_path(&snap_path).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upstream_proxy_percent_encodes_credentials_and_gm_xhr_rejects_invalid_proxy_url() {
+    use super::upstream::{UpstreamProxy, UpstreamProxyScheme};
+
+    let raw_proxy = UpstreamProxy {
+        scheme: UpstreamProxyScheme::Http,
+        host: "127.0.0.1".to_string(),
+        port: 7890,
+        username: Some("u%name@corp:dev".to_string()),
+        password: Some("p/a#s?s word%1".to_string()),
+    };
+    let encoded_url = raw_proxy.ureq_proxy_url();
+    assert_eq!(
+        encoded_url,
+        "http://u%25name%40corp%3Adev:p%2Fa%23s%3Fs%20word%251@127.0.0.1:7890"
+    );
+    assert!(
+        ureq::Proxy::new(&encoded_url).is_ok(),
+        "percent-encoded proxy URL must parse cleanly with ureq::Proxy::new: {encoded_url}"
+    );
+
+    // Roundtrip through UpstreamProxy::parse preserves decoded credentials without double-encoding.
+    let parsed = UpstreamProxy::parse(&encoded_url)
+        .expect("parse encoded proxy")
+        .expect("some proxy");
+    assert_eq!(parsed.username.as_deref(), Some("u%name@corp:dev"));
+    assert_eq!(parsed.password.as_deref(), Some("p/a#s?s word%1"));
+    assert_eq!(parsed.ureq_proxy_url(), encoded_url);
+
+    // Invalid proxy URL must return Err immediately instead of silently falling back to direct mode.
+    let err = proxy::execute_gm_xhr_for_test("https://example.invalid/test", Some("://bad proxy"))
+        .expect_err("invalid proxy URL must propagate error");
+    assert!(
+        err.contains("Invalid upstream proxy URL"),
+        "expected proxy parse error, got: {err}"
+    );
+}
+
+#[test]
+fn hosts_atomic_write_creates_and_replaces_without_leftover_tmp() {
+    let dir = unique_temp_dir("hosts-atomic");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hosts");
+
+    hosts::write_hosts_file_atomic(&path, "127.0.0.1 localhost\r\n").unwrap();
+    assert_eq!(
+        hosts::read_hosts_file(&path).unwrap(),
+        "127.0.0.1 localhost\r\n"
+    );
+
+    hosts::write_hosts_file_atomic(
+        &path,
+        "127.0.0.1 localhost\r\n127.0.0.1 store.steampowered.com\r\n",
+    )
+    .unwrap();
+    assert_eq!(
+        hosts::read_hosts_file(&path).unwrap(),
+        "127.0.0.1 localhost\r\n127.0.0.1 store.steampowered.com\r\n"
+    );
+
+    let tmps: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(tmps.is_empty(), "leftover temp files: {tmps:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn connect_tunnel_holds_conn_permit_and_active_count_until_close_and_idle_times_out() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let dir = unique_temp_dir("connect-lease");
+        let ca = Arc::new(CertificateAuthority::load_or_generate(&dir).unwrap());
+        let resolver = Arc::new(DynamicCertResolver::new(ca));
+        let metrics = Arc::new(ProxyMetrics::default());
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let cfg = AcceleratorConfig {
+            mode: ProxyMode::SystemProxy,
+            upstream_proxy: "http://127.0.0.1:7890".to_string(),
+            ..Default::default()
+        };
+
+        let (upstream_client, mut upstream_peer) = tokio::io::duplex(4096);
+        let upstream_slot = Arc::new(Mutex::new(Some(upstream_client)));
+        let slot_for_cb = Arc::clone(&upstream_slot);
+
+        let mut state =
+            ProxyState::new(cfg, Vec::new(), resolver, Arc::clone(&metrics), logs, None).unwrap();
+        state.test_upstream_connector = Some(Arc::new(move |_h, _p| {
+            slot_for_cb
+                .lock()
+                .unwrap()
+                .take()
+                .expect("single test tunnel")
+        }));
+        let state = Arc::new(state);
+
+        let (mut client_io, server_io) = tokio::io::duplex(4096);
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            proxy::serve_system_proxy_io(server_io, server_state).await;
+        });
+
+        client_io
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp_buf = [0u8; 256];
+        let n = client_io.read(&mut resp_buf).await.unwrap();
+        let resp = String::from_utf8_lossy(&resp_buf[..n]);
+        assert!(
+            resp.starts_with("HTTP/1.1 200"),
+            "unexpected response: {resp}"
+        );
+
+        // Wait for serve_system_proxy_io to return after upgrade; tunnel task must still hold lease.
+        server_task.await.unwrap();
+        assert_eq!(
+            metrics.active_connections.load(Ordering::Relaxed),
+            1,
+            "CONNECT tunnel must keep active_connections == 1 after HTTP upgrade returns"
+        );
+        assert_eq!(
+            state.conn_limit.available_permits(),
+            proxy::MAX_CONCURRENT_PROXY_CONNS - 1,
+            "CONNECT tunnel must keep semaphore permit held while tunnel is open"
+        );
+
+        // Exchange data through tunnel to verify full-duplex copy_bidirectional_idle.
+        client_io.write_all(b"PING").await.unwrap();
+        let mut up_buf = [0u8; 4];
+        upstream_peer.read_exact(&mut up_buf).await.unwrap();
+        assert_eq!(&up_buf, b"PING");
+
+        upstream_peer.write_all(b"PONG").await.unwrap();
+        let mut down_buf = [0u8; 4];
+        client_io.read_exact(&mut down_buf).await.unwrap();
+        assert_eq!(&down_buf, b"PONG");
+
+        // Closing both ends finishes the tunnel and releases the permit and active counter.
+        drop(client_io);
+        drop(upstream_peer);
+        for _ in 0..50 {
+            if metrics.active_connections.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(metrics.active_connections.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            state.conn_limit.available_permits(),
+            proxy::MAX_CONCURRENT_PROXY_CONNS
+        );
+
+        // Verify copy_bidirectional_idle enforces idle timeout on stalled duplex streams.
+        let (mut a1, _a2) = tokio::io::duplex(256);
+        let (mut b1, _b2) = tokio::io::duplex(256);
+        let err = proxy::copy_bidirectional_idle(&mut a1, &mut b1, Duration::from_millis(40))
+            .await
+            .expect_err("stalled tunnel must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn gm_xhr_skips_local_dns_when_using_upstream_proxy_and_keeps_ssrf_block() {
+    // Non-resolvable host succeeds without local DNS lookup when upstream proxy is enabled.
+    let (parsed, pinned) =
+        proxy::validate_gm_xhr_url("https://nonexistent.invalid/api", false, true)
+            .expect("upstream proxy mode must skip local DNS lookup");
+    assert_eq!(parsed.host_str(), Some("nonexistent.invalid"));
+    assert!(pinned.is_empty());
+
+    // Direct mode still rejects unresolvable hosts via local DNS resolution.
+    let direct_err = proxy::validate_gm_xhr_url("https://nonexistent.invalid/api", false, false)
+        .expect_err("direct mode must still resolve DNS locally");
+    assert_eq!(direct_err.0, StatusCode::BAD_GATEWAY);
+
+    // SSRF host literals remain blocked even when upstream proxy is enabled.
+    for blocked in [
+        "http://127.0.0.1:8080/x",
+        "http://localhost/x",
+        "http://169.254.169.254/latest/meta-data/",
+    ] {
+        let err = proxy::validate_gm_xhr_url(blocked, false, true)
+            .expect_err("SSRF host must remain blocked with upstream proxy");
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+    }
+}

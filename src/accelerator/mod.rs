@@ -28,6 +28,7 @@ pub use hosts::{
 };
 pub use stats::{ProxyLogEntry, ProxyStats};
 pub use sysproxy::{
-    SystemProxySnapshot, enable_system_proxy, restore_system_proxy, snapshot_system_proxy,
+    SystemProxySnapshot, cleanup_stale_sysproxy_on_startup, enable_system_proxy,
+    restore_system_proxy, snapshot_system_proxy, sysproxy_snapshot_path,
 };
 pub use upstream::{UpstreamProxy, UpstreamProxyScheme, connect_via_upstream};

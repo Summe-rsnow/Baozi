@@ -32,6 +32,8 @@ pub fn settings_view() -> impl IntoElement {
     let farming_max_conc_draft = signal(init_farming.max_concurrent.to_string());
     let farming_interval_draft = signal((init_farming.check_interval_secs / 60).max(1).to_string());
     let farming_autostart_draft = signal(init_farming.auto_start_on_launch);
+    let proxy_validation_err: Signal<Option<String>> = signal(None);
+    let farming_validation_err: Signal<Option<String>> = signal(None);
     cleanup(|| store::set_keymap_recording(false));
 
     view()
@@ -137,8 +139,9 @@ pub fn settings_view() -> impl IntoElement {
                             let port = match port_draft.get_untracked().trim().parse::<u16>() {
                                 Ok(p) if p > 0 => p,
                                 _ => {
-                                    store::notices()
-                                        .notify_bad("系统代理端口格式无效，请输入 1-65535 的数字");
+                                    let msg = "系统代理端口格式无效，请输入 1-65535 的数字";
+                                    proxy_validation_err.set(Some(msg.to_owned()));
+                                    store::notices().notify_bad(msg);
                                     return;
                                 }
                             };
@@ -148,7 +151,10 @@ pub fn settings_view() -> impl IntoElement {
                                 http80_draft.get_untracked(),
                                 accel_autostart_draft.get_untracked(),
                             ) {
+                                proxy_validation_err.set(Some(err.clone()));
                                 store::notices().notify_bad(err);
+                            } else {
+                                proxy_validation_err.set(None);
                             }
                         }),
                         view()
@@ -191,19 +197,41 @@ pub fn settings_view() -> impl IntoElement {
                                             if !store::is_accel_running() {
                                                 let draft =
                                                     upstream_proxy_draft.get_untracked();
+                                                let port = match port_draft
+                                                    .get_untracked()
+                                                    .trim()
+                                                    .parse::<u16>()
+                                                {
+                                                    Ok(p) if p > 0 => p,
+                                                    _ => {
+                                                        let msg = "系统代理端口格式无效，请输入 1-65535 的数字";
+                                                        proxy_validation_err
+                                                            .set(Some(msg.to_owned()));
+                                                        store::notices().notify_bad(msg);
+                                                        return;
+                                                    }
+                                                };
+                                                let http80 = http80_draft.get_untracked();
+                                                let autostart =
+                                                    accel_autostart_draft.get_untracked();
                                                 let cfg = store::accel_config();
-                                                if draft.trim() != cfg.upstream_proxy.trim()
+                                                if (draft.trim() != cfg.upstream_proxy.trim()
+                                                    || port != cfg.system_proxy_port
+                                                    || http80 != cfg.enable_http80_redirect
+                                                    || autostart != cfg.auto_start_on_launch)
                                                     && let Err(err) =
                                                         store::update_accel_advanced_settings(
-                                                            cfg.system_proxy_port,
+                                                            port,
                                                             draft,
-                                                            http80_draft.get_untracked(),
-                                                            accel_autostart_draft.get_untracked(),
+                                                            http80,
+                                                            autostart,
                                                         )
                                                 {
+                                                    proxy_validation_err.set(Some(err.clone()));
                                                     store::notices().notify_bad(err);
                                                     return;
                                                 }
+                                                proxy_validation_err.set(None);
                                             }
                                             store::toggle_accelerator();
                                         },
@@ -216,7 +244,10 @@ pub fn settings_view() -> impl IntoElement {
                                 text_field(
                                     move || upstream_proxy_draft.get(),
                                     "http://127.0.0.1:7890 或 socks5://127.0.0.1:7890",
-                                    move |v| upstream_proxy_draft.set(v.to_owned()),
+                                    move |v| {
+                                        upstream_proxy_draft.set(v.to_owned());
+                                        proxy_validation_err.set(None);
+                                    },
                                 )
                                 .auto_correct(false)
                                 .w(px(280.0)),
@@ -288,11 +319,24 @@ pub fn settings_view() -> impl IntoElement {
                                 text_field(
                                     move || port_draft.get(),
                                     "26501",
-                                    move |v| port_draft.set(v.to_owned()),
+                                    move |v| {
+                                        port_draft.set(v.to_owned());
+                                        proxy_validation_err.set(None);
+                                    },
                                 )
                                 .auto_correct(false)
                                 .tabular_nums()
                                 .w(px(120.0)),
+                            ))
+                            .child(when(
+                                move || proxy_validation_err.get().is_some(),
+                                move || {
+                                    text(move || {
+                                        proxy_validation_err.get().unwrap_or_default()
+                                    })
+                                    .text_xs()
+                                    .text_color(move || ValueTone::Bad.foreground_color())
+                                },
                             ))
                             .child(divider())
                             .child(setting_row(
@@ -351,18 +395,33 @@ pub fn settings_view() -> impl IntoElement {
                     .child(section_card(
                         "自动挂卡设置",
                         action_sm(ButtonKind::Primary, "保存挂卡设置", move || {
-                            let max_c = farming_max_conc_draft
+                            let max_c = match farming_max_conc_draft
                                 .get_untracked()
                                 .trim()
                                 .parse::<usize>()
-                                .unwrap_or(15)
-                                .clamp(1, 30);
-                            let mins = farming_interval_draft
+                            {
+                                Ok(n) if (1..=30).contains(&n) => n,
+                                _ => {
+                                    let msg = "多开并发上限格式无效，请输入 1-30 的整数";
+                                    farming_validation_err.set(Some(msg.to_owned()));
+                                    store::notices().notify_bad(msg);
+                                    return;
+                                }
+                            };
+                            let mins = match farming_interval_draft
                                 .get_untracked()
                                 .trim()
                                 .parse::<u64>()
-                                .unwrap_or(5)
-                                .clamp(1, 30);
+                            {
+                                Ok(n) if (1..=30).contains(&n) => n,
+                                _ => {
+                                    let msg = "掉卡复查间隔格式无效，请输入 1-30 的整数（分钟）";
+                                    farming_validation_err.set(Some(msg.to_owned()));
+                                    store::notices().notify_bad(msg);
+                                    return;
+                                }
+                            };
+                            farming_validation_err.set(None);
                             store::update_farming_settings(
                                 farming_strategy_draft.get_untracked(),
                                 max_c,
@@ -393,7 +452,10 @@ pub fn settings_view() -> impl IntoElement {
                                 text_field(
                                     move || farming_max_conc_draft.get(),
                                     "15",
-                                    move |v| farming_max_conc_draft.set(v.to_owned()),
+                                    move |v| {
+                                        farming_max_conc_draft.set(v.to_owned());
+                                        farming_validation_err.set(None);
+                                    },
                                 )
                                 .auto_correct(false)
                                 .tabular_nums()
@@ -406,11 +468,24 @@ pub fn settings_view() -> impl IntoElement {
                                 text_field(
                                     move || farming_interval_draft.get(),
                                     "5",
-                                    move |v| farming_interval_draft.set(v.to_owned()),
+                                    move |v| {
+                                        farming_interval_draft.set(v.to_owned());
+                                        farming_validation_err.set(None);
+                                    },
                                 )
                                 .auto_correct(false)
                                 .tabular_nums()
                                 .w(px(100.0)),
+                            ))
+                            .child(when(
+                                move || farming_validation_err.get().is_some(),
+                                move || {
+                                    text(move || {
+                                        farming_validation_err.get().unwrap_or_default()
+                                    })
+                                    .text_xs()
+                                    .text_color(move || ValueTone::Bad.foreground_color())
+                                },
                             )),
                     ))
                     .child(section_card(

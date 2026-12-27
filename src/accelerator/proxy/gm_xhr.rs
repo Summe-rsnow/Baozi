@@ -106,9 +106,10 @@ fn is_forbidden_gm_xhr_header(name: &str) -> bool {
         || n.eq_ignore_ascii_case("upgrade")
 }
 
-fn validate_gm_xhr_url(
+pub(crate) fn validate_gm_xhr_url(
     raw_url: &str,
     allow_private: bool,
+    use_upstream_proxy: bool,
 ) -> Result<(url::Url, Vec<SocketAddr>), (StatusCode, String)> {
     let parsed = url::Url::parse(raw_url.trim())
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid GM_xhr URL: {e}")))?;
@@ -139,7 +140,10 @@ fn validate_gm_xhr_url(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
-    let pinned_addrs = if !allow_private {
+    // Skip local DNS resolution when forwarding through an upstream proxy so proxy-only
+    // hostnames work and DNS queries do not leak locally; keep DNS resolution + IP pinning
+    // strictly for direct mode.
+    let pinned_addrs = if !allow_private && !use_upstream_proxy {
         let resolved: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| {
@@ -275,8 +279,11 @@ pub(super) async fn handle_gm_xhr_request(
 
     let url_check = xhr_req.url.clone();
     let allow_private = state.allow_private_proxy_targets;
-    let validated =
-        tokio::task::spawn_blocking(move || validate_gm_xhr_url(&url_check, allow_private)).await;
+    let use_upstream_proxy = state.upstream_proxy.is_some();
+    let validated = tokio::task::spawn_blocking(move || {
+        validate_gm_xhr_url(&url_check, allow_private, use_upstream_proxy)
+    })
+    .await;
     let pinned_addrs = match validated {
         Ok(Ok((_, addrs))) => addrs,
         Ok(Err((status, err))) => {
@@ -331,7 +338,13 @@ fn execute_gm_xhr(
         .timeout_global(Some(Duration::from_millis(timeout_ms)))
         .http_status_as_error(false)
         .max_redirects(0);
-    let configured_proxy = proxy_url.and_then(|url| ureq::Proxy::new(url).ok());
+    let configured_proxy = match proxy_url {
+        Some(url) => Some(
+            ureq::Proxy::new(url)
+                .map_err(|e| format!("Invalid upstream proxy URL for GM_xmlhttpRequest: {e}"))?,
+        ),
+        None => None,
+    };
     // Always set `.proxy(...)` explicitly so host `HTTP_PROXY` env vars never hijack direct/localhost requests.
     cfg_builder = cfg_builder.proxy(configured_proxy.clone());
     let cfg = cfg_builder.build();
@@ -435,6 +448,21 @@ fn execute_gm_xhr(
         response_text,
         final_url: req.url,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn execute_gm_xhr_for_test(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<String, String> {
+    let req = GmXhrRequest {
+        url: url.to_string(),
+        method: "GET".to_string(),
+        headers: HashMap::new(),
+        data: None,
+        timeout_ms: Some(1_000),
+    };
+    execute_gm_xhr(req, proxy_url, Vec::new()).map(|r| r.response_text)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
