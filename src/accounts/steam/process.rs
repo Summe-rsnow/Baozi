@@ -21,14 +21,20 @@ use super::{PersonaState, SteamAccount, SteamEnvironment};
 pub fn is_steam_running() -> bool {
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
+        let output = Command::new(crate::accelerator::elevate::system32_binary("tasklist.exe"))
+            .args(["/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
         match output {
             Ok(out) => {
-                let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-                text.contains("steam.exe")
+                let text = String::from_utf8_lossy(&out.stdout);
+                text.lines().any(|line| {
+                    line.trim().split(',').next().is_some_and(|img| {
+                        img.trim()
+                            .trim_matches('"')
+                            .eq_ignore_ascii_case("steam.exe")
+                    })
+                })
             }
             Err(_) => false,
         }
@@ -68,13 +74,14 @@ fn stop_steam_process(steam_exe: &Path) -> Result<(), String> {
         }
 
         // Fallback to taskkill
-        let status = Command::new("taskkill")
+        let taskkill = crate::accelerator::elevate::system32_binary("taskkill.exe");
+        let status = Command::new(&taskkill)
             .args(["/F", "/IM", "steam.exe"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("结束 Steam 进程失败: {}", e))?;
 
-        let _ = Command::new("taskkill")
+        let _ = Command::new(&taskkill)
             .args(["/F", "/IM", "steamwebhelper.exe"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -247,7 +254,7 @@ pub fn open_steam_community_url(env: &SteamEnvironment, url: &str) -> Result<(),
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("rundll32")
+        Command::new(crate::accelerator::elevate::system32_binary("rundll32.exe"))
             .args(["url.dll,FileProtocolHandler", &steam_uri])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()

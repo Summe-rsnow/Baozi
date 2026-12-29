@@ -8,7 +8,10 @@ use crate::accelerator::elevate;
 
 /// Inspects the Root CA files on disk and Windows trust store installation state.
 pub fn inspect_ca_status() -> CertStatus {
-    inspect_ca_status_in_dir(&cert_dir())
+    let Ok(dir) = cert_dir() else {
+        return CertStatus::Missing;
+    };
+    inspect_ca_status_in_dir(&dir)
 }
 
 /// Testable helper that inspects CA file status inside a specific directory.
@@ -78,7 +81,7 @@ pub fn install_ca_windows() -> Result<CertStatus, String> {
 
 /// Removes the Baozi Root CA from Windows CurrentUser and LocalMachine Root trust stores.
 pub fn uninstall_ca_windows() -> Result<(), String> {
-    let dir = cert_dir();
+    let dir = cert_dir()?;
     let cert_path = dir.join(ROOT_CA_CERT_FILENAME);
     let key_path = dir.join(ROOT_CA_KEY_FILENAME);
     if !cert_path.exists() || !key_path.exists() {
@@ -90,46 +93,28 @@ pub fn uninstall_ca_windows() -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        if verify_certutil_store(&["-user", "-verifystore", "Root", thumbprint]) {
-            let _ = run_certutil(&["-user", "-delstore", "Root", thumbprint]);
+        let mut errors = Vec::new();
+        if verify_certutil_store(&["-user", "-verifystore", "Root", thumbprint])
+            && let Err(err) = run_certutil(&["-user", "-delstore", "Root", thumbprint])
+        {
+            errors.push(format!("CurrentUser\\Root removal failed: {err}"));
         }
         if verify_certutil_store(&["-verifystore", "Root", thumbprint])
             && run_certutil(&["-delstore", "Root", thumbprint]).is_err()
+            && let Err(err) = elevate::request_uninstall_cert(thumbprint)
         {
-            elevate::request_uninstall_cert(thumbprint)?;
+            errors.push(format!("LocalMachine\\Root removal failed: {err}"));
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (thumbprint, elevate::request_uninstall_cert);
-        Ok(())
-    }
-}
-
-/// Runs `certutil -addstore Root <cert_path>` directly (used by elevated UAC worker).
-pub(crate) fn install_ca_machine_direct(cert_path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        run_certutil(&["-addstore", "Root", &cert_path.to_string_lossy()])
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = cert_path;
-        Ok(())
-    }
-}
-
-/// Runs `certutil -delstore Root <thumbprint>` directly (used by elevated UAC worker).
-pub(crate) fn uninstall_ca_machine_direct(thumbprint: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        run_certutil(&["-delstore", "Root", thumbprint])
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = thumbprint;
         Ok(())
     }
 }
@@ -152,7 +137,7 @@ fn verify_certutil_store(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    std::process::Command::new("certutil")
+    std::process::Command::new(elevate::system32_binary("certutil.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -165,7 +150,7 @@ fn run_certutil(args: &[&str]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let output = std::process::Command::new("certutil")
+    let output = std::process::Command::new(elevate::system32_binary("certutil.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()

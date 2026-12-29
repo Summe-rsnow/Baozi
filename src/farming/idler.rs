@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -317,19 +317,25 @@ fn spawn_idler_worker(
 
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
 
-    // Drain stdout and stderr until EOF so steamclient64.dll diagnostic writes never
-    // stall on a full pipe or encounter broken-pipe errors during long sessions.
+    // Drain stdout and stderr until EOF with bounded line reads so steamclient64.dll writes
+    // never stall on a full pipe or grow memory unboundedly.
+    const MAX_IDLER_LINE_BYTES: u64 = 8 * 1024;
     if let Some(out) = stdout {
         let tx_out = tx.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(out);
-            let mut line = String::new();
+            let mut buf = Vec::new();
             let mut signaled = false;
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
+                buf.clear();
+                match reader
+                    .by_ref()
+                    .take(MAX_IDLER_LINE_BYTES)
+                    .read_until(b'\n', &mut buf)
+                {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf);
                         if !signaled && line.trim().starts_with("READY ") {
                             signaled = true;
                             let _ = tx_out.send(Ok(()));
@@ -342,14 +348,19 @@ fn spawn_idler_worker(
     if let Some(err) = stderr {
         thread::spawn(move || {
             let mut reader = BufReader::new(err);
-            let mut line = String::new();
+            let mut buf = Vec::new();
             let mut signaled = false;
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
+                buf.clear();
+                match reader
+                    .by_ref()
+                    .take(MAX_IDLER_LINE_BYTES)
+                    .read_until(b'\n', &mut buf)
+                {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         if !signaled {
+                            let line = String::from_utf8_lossy(&buf);
                             let trimmed = line.trim();
                             if !trimmed.is_empty() {
                                 signaled = true;

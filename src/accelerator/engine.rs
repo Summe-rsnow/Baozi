@@ -16,7 +16,6 @@ use super::cert::{
     install_ca_windows, uninstall_ca_windows,
 };
 use super::config::{AcceleratorConfig, ProxyMode};
-use super::elevate;
 use super::hosts::{self, clear_system_hosts, write_system_hosts};
 use super::proxy::{ProxyMetrics, ProxyState, run_hosts443_server, run_system_proxy_server};
 use super::stats::{ProxyLogEntry, ProxyStats};
@@ -117,8 +116,8 @@ impl AcceleratorEngine {
             );
         }
 
-        let ca = Arc::new(CertificateAuthority::load_or_generate(&cert_dir())?);
-        let cert_resolver = Arc::new(DynamicCertResolver::new(ca));
+        let ca = Arc::new(CertificateAuthority::load_or_generate(&cert_dir()?)?);
+        let cert_resolver = Arc::new(DynamicCertResolver::with_config(ca, config.clone()));
 
         let state = Arc::new(ProxyState::new(
             config.clone(),
@@ -373,10 +372,5 @@ impl AcceleratorEngine {
     /// Restores any stale system proxy snapshot left from an unclean previous exit.
     pub fn cleanup_stale_sysproxy_on_startup() -> Result<bool, String> {
         super::sysproxy::cleanup_stale_sysproxy_on_startup()
-    }
-
-    /// Entry-point hook for on-demand UAC helper invocations (`--baozi-elevated ...`).
-    pub fn run_elevated_helper(args: &[String]) -> Option<i32> {
-        elevate::run_elevated_helper(args)
     }
 }

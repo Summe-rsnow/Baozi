@@ -17,12 +17,14 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use super::der::{
     build_san_entries, compute_ski, der_bit_string, der_boolean, der_octet_string, der_oid,
     der_sequence, der_tlv, encode_ec_p256_spki, encode_extension, encode_tbs_certificate,
-    encode_x509_name, parse_cert_not_after, random_serial, sha1_thumbprint_hex,
-    sign_x509_certificate,
+    encode_x509_name, parse_cert_not_after, parse_cert_spki_pub_key, random_serial,
+    sha1_thumbprint_hex, sign_x509_certificate,
 };
 use super::{
     ROOT_CA_CERT_FILENAME, ROOT_CA_COMMON_NAME, ROOT_CA_KEY_FILENAME, ROOT_CA_ORG, cert_dir,
 };
+use crate::accelerator::config::{AcceleratorConfig, ProxyType};
+use crate::accelerator::elevate;
 
 pub(crate) const MAX_CACHED_LEAF_CERTS: usize = 512;
 
@@ -59,7 +61,7 @@ impl CertificateAuthority {
             && key_path.exists()
             && let Ok(loaded) = Self::load_from_paths(&cert_path, &key_path)
         {
-            restrict_private_key_permissions(&key_path);
+            elevate::restrict_path_owner_system_admins_only(&key_path, false)?;
             return Ok(loaded);
         }
 
@@ -72,8 +74,13 @@ impl CertificateAuthority {
 
         fs::write(&cert_path, cert_pem)
             .map_err(|e| format!("Failed to write Root CA cert {}: {e}", cert_path.display()))?;
-        write_private_key_file(&key_path, key_pem.as_bytes())
-            .map_err(|e| format!("Failed to write Root CA key {}: {e}", key_path.display()))?;
+        if let Err(err) = write_private_key_file(&key_path, key_pem.as_bytes()) {
+            let _ = fs::remove_file(&cert_path);
+            return Err(format!(
+                "Failed to write Root CA key {}: {err}",
+                key_path.display()
+            ));
+        }
 
         Ok(generated)
     }
@@ -97,10 +104,20 @@ impl CertificateAuthority {
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &ca_pkcs8_der, &rng)
                 .map_err(|e| format!("Invalid Root CA ECDSA P-256 PKCS#8 private key: {e}"))?;
 
-        let ca_ski = compute_ski(ca_key_pair.public_key().as_ref());
-        let thumbprint = sha1_thumbprint_hex(&ca_cert_der);
+        let pub_key = ca_key_pair.public_key().as_ref();
+        if parse_cert_spki_pub_key(&ca_cert_der) != Some(pub_key) {
+            return Err("Root CA private key does not match certificate public key".to_string());
+        }
         let expires_at =
             parse_cert_not_after(&ca_cert_der).unwrap_or_else(|| "Unknown".to_string());
+        if let Ok(parsed_exp) = chrono::DateTime::parse_from_rfc3339(&expires_at)
+            && parsed_exp.with_timezone(&Utc) <= Utc::now()
+        {
+            return Err("Root CA certificate has expired".to_string());
+        }
+
+        let ca_ski = compute_ski(pub_key);
+        let thumbprint = sha1_thumbprint_hex(&ca_cert_der);
 
         Ok(Self {
             ca_cert_der,
@@ -291,9 +308,11 @@ impl LeafCertCache {
     }
 }
 
-/// Dynamic SNI certificate resolver backed by a bounded LRU cache of generated leaf `CertifiedKey`s.
+/// Dynamic SNI certificate resolver backed by a bounded LRU cache of generated leaf `CertifiedKey`s
+/// restricted strictly to enabled non-direct hosts in `allowed_config`.
 pub struct DynamicCertResolver {
     ca: Arc<CertificateAuthority>,
+    allowed_config: Arc<AcceleratorConfig>,
     cache: Arc<Mutex<LeafCertCache>>,
     max_entries: usize,
 }
@@ -308,28 +327,43 @@ impl fmt::Debug for DynamicCertResolver {
 }
 
 impl DynamicCertResolver {
+    /// Creates a resolver restricted to the default enabled Steam preset domains.
     pub fn new(ca: Arc<CertificateAuthority>) -> Self {
-        Self::with_capacity(ca, MAX_CACHED_LEAF_CERTS)
+        Self::with_config(ca, AcceleratorConfig::default_steam_preset())
     }
 
-    pub(crate) fn with_capacity(ca: Arc<CertificateAuthority>, max_entries: usize) -> Self {
+    /// Creates a resolver restricted strictly to enabled non-direct rules in `config`.
+    pub fn with_config(ca: Arc<CertificateAuthority>, config: AcceleratorConfig) -> Self {
+        Self::with_capacity_and_config(ca, MAX_CACHED_LEAF_CERTS, config)
+    }
+
+    pub(crate) fn with_capacity_and_config(
+        ca: Arc<CertificateAuthority>,
+        max_entries: usize,
+        config: AcceleratorConfig,
+    ) -> Self {
         Self {
             ca,
+            allowed_config: Arc::new(config),
             cache: Arc::new(Mutex::new(LeafCertCache::default())),
             max_entries: max_entries.max(1),
         }
     }
 
-    /// Resolves (or generates and caches) a leaf `CertifiedKey` for `host`.
+    pub(crate) fn is_host_allowed(&self, host: &str) -> bool {
+        self.allowed_config
+            .match_host(host)
+            .is_some_and(|rule| rule.proxy_type != ProxyType::Direct)
+    }
+
+    /// Resolves (or generates and caches) a leaf `CertifiedKey` for an allowed `host`.
     pub fn resolve_for_host(&self, host: &str) -> Result<Arc<CertifiedKey>, String> {
-        let key = {
-            let trimmed = host.trim().to_ascii_lowercase();
-            if trimmed.is_empty() {
-                "localhost".to_string()
-            } else {
-                trimmed
-            }
-        };
+        let key = crate::accelerator::config::normalize_host(host);
+        if key.is_empty() || !self.is_host_allowed(&key) {
+            return Err(format!(
+                "Refusing to mint TLS certificate for disallowed host `{key}`"
+            ));
+        }
 
         {
             let mut guard = self
@@ -376,14 +410,14 @@ impl DynamicCertResolver {
 
 impl ResolvesServerCert for DynamicCertResolver {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let sni = client_hello.server_name().unwrap_or("localhost");
+        let sni = client_hello.server_name()?;
         self.resolve_for_host(sni).ok()
     }
 }
 
 /// Ensures the Baozi Root CA `.crt` and `.key` exist in `cert_dir()` and returns `(cert_path, key_path)`.
 pub fn ensure_ca_files() -> Result<(PathBuf, PathBuf), String> {
-    let dir = cert_dir();
+    let dir = cert_dir()?;
     let _ca = CertificateAuthority::load_or_generate(&dir)?;
     Ok((
         dir.join(ROOT_CA_CERT_FILENAME),
@@ -391,67 +425,30 @@ pub fn ensure_ca_files() -> Result<(PathBuf, PathBuf), String> {
     ))
 }
 
-fn write_private_key_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_private_key_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(bytes)?;
-        f.flush()?;
+        opts.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
-        f.write_all(bytes)?;
-        f.flush()?;
+    let mut f = opts
+        .open(path)
+        .map_err(|e| format!("Failed to open key file {}: {e}", path.display()))?;
+    // Restrict ACL BEFORE writing private key material, and remove file if ACL lock fails.
+    if let Err(err) = elevate::restrict_path_owner_system_admins_only(path, false) {
+        drop(f);
+        let _ = fs::remove_file(path);
+        return Err(err);
     }
-    restrict_private_key_permissions(path);
+    if let Err(err) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(path);
+        return Err(format!(
+            "Failed to write key file {}: {err}",
+            path.display()
+        ));
+    }
     Ok(())
-}
-
-fn restrict_private_key_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let principal = crate::accelerator::elevate::current_user_sid_windows()
-            .map(|sid| format!("*{sid}"))
-            .or_else(|| {
-                std::env::var("USERNAME")
-                    .ok()
-                    .filter(|u| !u.trim().is_empty())
-            });
-        let Some(principal) = principal else {
-            return;
-        };
-        let grant_arg = format!("{principal}:(F)");
-        let path_str = path.to_string_lossy().to_string();
-        if let Ok(output) = std::process::Command::new("icacls")
-            .args([&path_str, "/inheritance:r", "/grant:r", &grant_arg])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            && !output.status.success()
-        {
-            log::warn!(
-                "icacls failed to restrict Root CA key permissions on {}: {}",
-                path.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-    }
 }

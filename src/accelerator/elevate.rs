@@ -1,90 +1,22 @@
 //! On-demand UAC elevation helper for privileged Hosts and Machine Root CA operations.
 //!
-//! IMPORTANT: Elevated operations execute via hidden system binaries (`powershell.exe` for
-//! byte-exact hosts replacement and `certutil.exe` for machine Root CA store updates) rather
-//! than re-launching `std::env::current_exe()`. This ensures `nsh run` and packaged NSH runners
-//! never spawn a duplicate Baozi GUI window when UAC elevation is triggered.
+//! IMPORTANT: Elevated operations execute via hidden system binaries (`powershell.exe` with an
+//! inline `-EncodedCommand` script for byte-exact hosts replacement, and `certutil.exe` for
+//! machine Root CA store updates) rather than re-launching `std::env::current_exe()`. Staged
+//! hosts data is written inside a per-invocation owner/SYSTEM/Administrators DACL-locked
+//! directory and verified by SHA-256 before replacement.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+#[cfg(any(target_os = "windows", test))]
+use bento::ps_single_quote;
+use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde::{Deserialize, Serialize};
 
-use super::{cert, hosts};
-
-const ELEVATED_FLAG: &str = "--baozi-elevated";
-
-#[derive(Debug, Serialize, Deserialize)]
-struct WriteHostsPayload {
-    domains: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct InstallCertPayload {
-    cert_path: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct UninstallCertPayload {
-    thumbprint: String,
-}
-
-/// Intercepts legacy `--baozi-elevated` helper CLI invocations in `src/main.rs` if invoked
-/// directly: `--baozi-elevated write-hosts|clear-hosts|install-cert|uninstall-cert <payload_path>`.
-pub fn run_elevated_helper(args: &[String]) -> Option<i32> {
-    let flag_pos = args.iter().position(|a| a == ELEVATED_FLAG)?;
-    let action = args.get(flag_pos + 1).map(String::as_str).unwrap_or("");
-    let payload_path = args.get(flag_pos + 2).map(PathBuf::from);
-
-    let result = match action {
-        "write-hosts" => (|| {
-            let path = payload_path
-                .as_ref()
-                .ok_or_else(|| "Missing payload path for write-hosts".to_string())?;
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("Failed to read write-hosts payload: {e}"))?;
-            let payload: WriteHostsPayload = serde_json::from_str(&raw)
-                .map_err(|e| format!("Invalid write-hosts payload JSON: {e}"))?;
-            hosts::write_system_hosts_direct(&payload.domains)
-        })(),
-        "clear-hosts" => hosts::clear_system_hosts_direct(),
-        "install-cert" => (|| {
-            let path = payload_path
-                .as_ref()
-                .ok_or_else(|| "Missing payload path for install-cert".to_string())?;
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("Failed to read install-cert payload: {e}"))?;
-            let payload: InstallCertPayload = serde_json::from_str(&raw)
-                .map_err(|e| format!("Invalid install-cert payload JSON: {e}"))?;
-            cert::install_ca_machine_direct(Path::new(&payload.cert_path))
-        })(),
-        "uninstall-cert" => (|| {
-            let path = payload_path
-                .as_ref()
-                .ok_or_else(|| "Missing payload path for uninstall-cert".to_string())?;
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("Failed to read uninstall-cert payload: {e}"))?;
-            let payload: UninstallCertPayload = serde_json::from_str(&raw)
-                .map_err(|e| format!("Invalid uninstall-cert payload JSON: {e}"))?;
-            cert::uninstall_ca_machine_direct(&payload.thumbprint)
-        })(),
-        other => Err(format!("Unknown elevated helper action: {other}")),
-    };
-
-    if let Some(ref p) = payload_path {
-        let _ = fs::remove_file(p);
-    }
-
-    match result {
-        Ok(()) => Some(0),
-        Err(err) => {
-            log::error!("Elevated helper action `{action}` failed: {err}");
-            Some(1)
-        }
-    }
-}
+use super::hosts;
 
 pub(crate) fn request_write_hosts(domains: &[String]) -> Result<(), String> {
     let hosts_path = hosts::system_hosts_path();
@@ -123,30 +55,32 @@ pub(crate) fn request_restore_hosts_permissions() -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+struct StagingDirGuard(PathBuf);
+
+#[cfg(target_os = "windows")]
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn elevated_replace_hosts_file(
     action: &str,
     hosts_path: &Path,
     content: &str,
 ) -> Result<(), String> {
-    let staged_hosts = create_exclusive_temp_file(action, "hosts", content.as_bytes())
-        .map_err(|e| format!("Failed to stage updated hosts content: {e}"))?;
+    let staging_dir = create_exclusive_staging_dir(action)?;
+    let (staged_hosts, expected_sha256) =
+        write_staged_hosts_file(&staging_dir.0, content.as_bytes())
+            .map_err(|e| format!("Failed to stage updated hosts content: {e}"))?;
 
-    // Do not grant permanent Modify ACL on system hosts to non-elevated users.
-    let script_body = build_hosts_copy_script(&staged_hosts, hosts_path, None);
-    let helper_script = match create_exclusive_temp_file(action, "ps1", script_body.as_bytes()) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = fs::remove_file(&staged_hosts);
-            return Err(format!("Failed to write elevated hosts helper script: {e}"));
-        }
-    };
-
-    let ps_cmd = build_elevated_powershell_script_command(&helper_script);
-    let result = run_hidden_powershell_uac(action, &ps_cmd);
-
-    let _ = fs::remove_file(&helper_script);
-    let _ = fs::remove_file(&staged_hosts);
-    result
+    // Execute hosts replacement inline via `-EncodedCommand` (no executable `.ps1` in `%TEMP%`)
+    // and verify the staged bytes' SHA-256 inside the elevated process before copying.
+    let script_body =
+        build_hosts_copy_script(&staged_hosts, hosts_path, Some(&expected_sha256), None);
+    let ps_cmd = build_elevated_inline_powershell_command(&script_body);
+    run_hidden_powershell_uac(action, &ps_cmd)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -155,7 +89,6 @@ fn elevated_replace_hosts_file(
     _hosts_path: &Path,
     _content: &str,
 ) -> Result<(), String> {
-    let _ = create_exclusive_temp_file;
     Err(format!(
         "Elevated `{action}` requires administrator/root privileges on this platform"
     ))
@@ -187,10 +120,18 @@ fn elevated_run_icacls(action: &str, _icacls_args: &[&str]) -> Result<(), String
     ))
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn system32_binary(relative_path: &str) -> PathBuf {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    PathBuf::from(root).join("System32").join(relative_path)
+pub(crate) fn system_root_dir() -> PathBuf {
+    if let Ok(raw) = std::env::var("SystemRoot") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_absolute() && p.is_dir() {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\Windows")
+}
+
+pub(crate) fn system32_binary(relative_path: &str) -> PathBuf {
+    system_root_dir().join("System32").join(relative_path)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -203,8 +144,7 @@ fn certutil_exe_path() -> PathBuf {
     system32_binary("certutil.exe")
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn icacls_exe_path() -> PathBuf {
+pub(crate) fn icacls_exe_path() -> PathBuf {
     system32_binary("icacls.exe")
 }
 
@@ -228,6 +168,63 @@ pub(crate) fn current_user_sid_windows() -> Option<String> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_whoami_user_sid(&stdout)
+}
+
+/// Restricts `path` permissions to the current user, `SYSTEM`, and `Administrators`
+/// (removing inherited ACEs). Fails closed when the current user SID or `icacls.exe` fails.
+pub(crate) fn restrict_path_owner_system_admins_only(
+    path: &Path,
+    is_dir: bool,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if is_dir { 0o700 } else { 0o600 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("Failed to restrict permissions on {}: {e}", path.display()))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let sid = current_user_sid_windows()
+            .ok_or_else(|| "Failed to resolve current Windows user SID for ACL".to_string())?;
+        let inherit = if is_dir { "(OI)(CI)" } else { "" };
+        let grant_user = format!("*{sid}:{inherit}(F)");
+        let grant_system = format!("*S-1-5-18:{inherit}(F)");
+        let grant_admins = format!("*S-1-5-32-544:{inherit}(F)");
+        let path_str = path.to_string_lossy().to_string();
+
+        let output = std::process::Command::new(icacls_exe_path())
+            .args([
+                &path_str,
+                "/inheritance:r",
+                "/grant:r",
+                &grant_user,
+                "/grant:r",
+                &grant_system,
+                "/grant:r",
+                &grant_admins,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to invoke System32 icacls.exe: {e}"))?;
+
+        if !output.status.success() {
+            return Err(format!(
+                "icacls failed to restrict ACL on {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = (path, is_dir);
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -261,7 +258,15 @@ fn run_hidden_powershell_uac(action: &str, ps_cmd: &str) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const MAX_CAPTURED_STDERR: usize = 64 * 1024;
 
-    let mut child = std::process::Command::new(powershell_exe_path())
+    let ps_exe = powershell_exe_path();
+    if !ps_exe.is_file() {
+        return Err(format!(
+            "PowerShell executable not found at {}",
+            ps_exe.display()
+        ));
+    }
+
+    let mut child = std::process::Command::new(ps_exe)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -340,11 +345,6 @@ fn run_hidden_powershell_uac(action: &str, ps_cmd: &str) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn ps_single_quote(raw: &str) -> String {
-    raw.replace('\'', "''")
-}
-
-#[cfg(any(target_os = "windows", test))]
 fn quote_windows_arg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
@@ -373,26 +373,50 @@ fn quote_windows_arg(raw: &str) -> String {
     out
 }
 
-/// Builds a tiny, self-contained PowerShell script that stages the updated hosts bytes
-/// in a sibling temporary file and atomically replaces the system hosts file (keeping a
-/// `.baozi.bak` backup when replacing an existing file), and optionally grants Modify (`M`)
-/// permission to the calling Windows user SID.
+#[cfg(any(target_os = "windows", test))]
+fn encode_ps_utf16le_base64(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn sha256_upper_hex(bytes: &[u8]) -> String {
+    let d = digest::digest(&digest::SHA256, bytes);
+    d.as_ref().iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// Builds a tiny, self-contained PowerShell script that verifies the staged hosts file's SHA-256
+/// digest (when supplied), copies it to a sibling temporary file, and atomically replaces the
+/// system hosts file (keeping a `.baozi.bak` backup when replacing an existing file).
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_hosts_copy_script(
     staged_hosts: &Path,
     hosts_path: &Path,
+    expected_sha256: Option<&str>,
     grant_user_sid: Option<&str>,
 ) -> String {
     let src = ps_single_quote(&staged_hosts.to_string_lossy());
     let dst = ps_single_quote(&hosts_path.to_string_lossy());
-    let mut script = format!(
-        "$ErrorActionPreference = 'Stop'\r\n\
-         $dst = '{dst}'\r\n\
+    let mut script = String::from("$ErrorActionPreference = 'Stop'\r\n");
+    if let Some(hash) = expected_sha256 {
+        let hash_escaped = ps_single_quote(&hash.to_ascii_uppercase());
+        script.push_str(&format!(
+            "$hasher = [System.Security.Cryptography.SHA256]::Create()\r\n\
+             try {{\r\n\
+               $actual = [System.BitConverter]::ToString($hasher.ComputeHash([System.IO.File]::ReadAllBytes({src}))).Replace('-', '')\r\n\
+             }} finally {{\r\n\
+               $hasher.Dispose()\r\n\
+             }}\r\n\
+             if ($actual -cne {hash_escaped}) {{ throw 'Staged hosts SHA-256 mismatch' }}\r\n"
+        ));
+    }
+    script.push_str(&format!(
+        "$dst = {dst}\r\n\
          $dir = [System.IO.Path]::GetDirectoryName($dst)\r\n\
          $tmp = [System.IO.Path]::Combine($dir, 'hosts.baozi.tmp')\r\n\
          $bak = [System.IO.Path]::Combine($dir, 'hosts.baozi.bak')\r\n\
          try {{\r\n\
-           [System.IO.File]::Copy('{src}', $tmp, $true)\r\n\
+           [System.IO.File]::Copy({src}, $tmp, $true)\r\n\
            if (Test-Path -LiteralPath $dst) {{\r\n\
              try {{ [System.IO.File]::SetAttributes($dst, [System.IO.FileAttributes]::Normal) }} catch {{}}\r\n\
              if (Test-Path -LiteralPath $bak) {{\r\n\
@@ -405,34 +429,34 @@ pub(crate) fn build_hosts_copy_script(
          }} finally {{\r\n\
            if (Test-Path -LiteralPath $tmp) {{ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }}\r\n\
          }}\r\n"
-    );
+    ));
     if let Some(sid) = grant_user_sid {
-        let sid_escaped = ps_single_quote(sid);
+        let grant_arg = ps_single_quote(&format!("*{sid}:(M)"));
         let icacls = ps_single_quote(&icacls_exe_path().to_string_lossy());
         script.push_str(&format!(
-            "try {{ & '{icacls}' '{dst}' /grant '*{sid_escaped}:(M)' | Out-Null }} catch {{}}\r\n"
+            "try {{ & {icacls} $dst /grant {grant_arg} | Out-Null }} catch {{}}\r\n"
         ));
     }
     script
 }
 
-/// Builds the `Start-Process powershell.exe -Verb RunAs` launcher for a temporary `.ps1` script.
+/// Builds the `Start-Process powershell.exe -Verb RunAs` launcher executing `script_body`
+/// inline via `-EncodedCommand` so no executable `.ps1` file is staged on disk.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn build_elevated_powershell_script_command(script_path: &Path) -> String {
+pub(crate) fn build_elevated_inline_powershell_command(script_body: &str) -> String {
+    let encoded = encode_ps_utf16le_base64(script_body);
     let win_args = [
         quote_windows_arg("-NoProfile"),
         quote_windows_arg("-NonInteractive"),
         quote_windows_arg("-WindowStyle"),
         quote_windows_arg("Hidden"),
-        quote_windows_arg("-ExecutionPolicy"),
-        quote_windows_arg("Bypass"),
-        quote_windows_arg("-File"),
-        quote_windows_arg(&script_path.to_string_lossy()),
+        quote_windows_arg("-EncodedCommand"),
+        quote_windows_arg(&encoded),
     ];
     let arg_str = ps_single_quote(&win_args.join(" "));
     let ps_exe = ps_single_quote(&powershell_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath '{ps_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath {ps_exe} -ArgumentList {arg_str} -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
@@ -443,7 +467,7 @@ pub(crate) fn build_elevated_certutil_command(certutil_args: &[&str]) -> String 
     let arg_str = ps_single_quote(&win_args.join(" "));
     let certutil_exe = ps_single_quote(&certutil_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath '{certutil_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath {certutil_exe} -ArgumentList {arg_str} -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
@@ -454,52 +478,77 @@ pub(crate) fn build_elevated_icacls_command(icacls_args: &[&str]) -> String {
     let arg_str = ps_single_quote(&win_args.join(" "));
     let icacls_exe = ps_single_quote(&icacls_exe_path().to_string_lossy());
     format!(
-        "$p = Start-Process -FilePath '{icacls_exe}' -ArgumentList '{arg_str}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath {icacls_exe} -ArgumentList {arg_str} -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     )
 }
 
-fn create_exclusive_temp_file(action: &str, ext: &str, content: &[u8]) -> Result<PathBuf, String> {
+#[cfg(target_os = "windows")]
+fn create_exclusive_staging_dir(action: &str) -> Result<StagingDirGuard, String> {
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            "LOCALAPPDATA is unavailable; refusing to stage hosts in shared temp".to_string()
+        })?;
+    let base_dir = PathBuf::from(local_app_data).join("Baozi").join("uac");
+    fs::create_dir_all(&base_dir).map_err(|e| {
+        format!(
+            "Failed to create UAC staging root {}: {e}",
+            base_dir.display()
+        )
+    })?;
+
     let rng = SystemRandom::new();
     let pid = std::process::id();
-    let base_dir = std::env::temp_dir();
-
     for _ in 0..8 {
         let mut rand_bytes = [0u8; 16];
         rng.fill(&mut rand_bytes)
-            .map_err(|_| "Failed to generate random temp file suffix".to_string())?;
+            .map_err(|_| "Failed to generate random staging directory suffix".to_string())?;
         let token: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let path = base_dir.join(format!("baozi-uac-{action}-{pid}-{token}.{ext}"));
-
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-
-        match opts.open(&path) {
-            Ok(mut file) => {
-                if let Err(err) = file.write_all(content).and_then(|()| file.flush()) {
-                    let _ = fs::remove_file(&path);
-                    return Err(format!(
-                        "Failed to write temp file {}: {err}",
-                        path.display()
-                    ));
+        let dir = base_dir.join(format!("baozi-uac-{action}-{pid}-{token}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                if let Err(err) = restrict_path_owner_system_admins_only(&dir, true) {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(err);
                 }
-                return Ok(path);
+                return Ok(StagingDirGuard(dir));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return Err(format!(
-                    "Failed to create exclusive temp file {}: {err}",
-                    path.display()
+                    "Failed to create exclusive staging dir {}: {err}",
+                    dir.display()
                 ));
             }
         }
     }
+    Err("Exhausted attempts creating unique UAC staging directory".to_string())
+}
 
-    Err("Exhausted attempts creating unique temp file".to_string())
+#[cfg(any(target_os = "windows", test))]
+fn write_staged_hosts_file(dir: &Path, content: &[u8]) -> Result<(PathBuf, String), String> {
+    let path = dir.join("hosts.staged");
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts
+        .open(&path)
+        .map_err(|e| format!("Failed to create staged hosts file {}: {e}", path.display()))?;
+    if let Err(err) = file.write_all(content).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(format!(
+            "Failed to write staged hosts file {}: {err}",
+            path.display()
+        ));
+    }
+    Ok((path, sha256_upper_hex(content)))
 }
 
 #[cfg(test)]
@@ -507,20 +556,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn elevated_commands_use_system_tools_and_quote_paths_with_spaces_and_apostrophes() {
-        let staged = Path::new(r"C:\Users\John O'Brien\AppData\Local\Temp\baozi hosts.tmp");
+    fn elevated_commands_use_system_tools_inline_encoded_command_and_harden_quotes() {
+        let staged = Path::new(r"C:\Users\John O'Brien\AppData\Local\Baozi\uac\hosts.staged");
         let hosts = Path::new(r"C:\Windows\System32\drivers\etc\hosts");
-        let script = Path::new(r"C:\Users\John O'Brien\AppData\Local\Temp\baozi helper.ps1");
 
         let sid = parse_whoami_user_sid("\"DESKTOP-PC\\Alice\",\"S-1-5-21-12345-67890-1001\"\r\n");
         assert_eq!(sid.as_deref(), Some("S-1-5-21-12345-67890-1001"));
         assert_eq!(parse_whoami_user_sid("invalid"), None);
 
-        let ps_body = build_hosts_copy_script(staged, hosts, None);
+        // PowerShell 5.1 curly single-quote delimiters must not appear literally in output.
+        let curly = ps_single_quote("a'b\u{2018}c\u{2019}d\u{201A}e\u{201B}f");
+        assert_eq!(
+            curly,
+            "$('a''b' + [string][char]0x2018 + 'c' + [string][char]0x2019 + 'd' + [string][char]0x201a + 'e' + [string][char]0x201b + 'f')"
+        );
+        let digest_hex = sha256_upper_hex(b"hello");
+        let curly_script = build_hosts_copy_script(
+            Path::new("C:\\Users\\A\u{2019}B\\hosts.staged"),
+            hosts,
+            Some(&digest_hex),
+            None,
+        );
+        assert!(curly_script.contains(&digest_hex));
+        assert!(!curly_script.contains('\u{2019}'));
+        assert!(curly_script.contains("[string][char]0x2019"));
+
+        let ps_body = build_hosts_copy_script(staged, hosts, Some(&digest_hex), None);
         assert!(
             ps_body.contains("John O''Brien"),
             "must escape apostrophes: {ps_body}"
         );
+        assert!(ps_body.contains(&digest_hex));
+        assert!(ps_body.contains("-cne"));
         assert!(ps_body.contains("[System.IO.File]::Replace($tmp, $dst, $bak, $true)"));
         assert!(ps_body.contains("SetAttributes($bak, [System.IO.FileAttributes]::Normal)"));
         assert!(ps_body.contains("hosts.baozi.tmp"));
@@ -530,18 +597,26 @@ mod tests {
             "must not grant permanent hosts Modify ACL by default: {ps_body}"
         );
 
-        let tmp = create_exclusive_temp_file("unit", "tmp", b"hello").expect("exclusive temp");
-        assert!(tmp.exists());
-        assert_eq!(fs::read(&tmp).unwrap(), b"hello");
-        let _ = fs::remove_file(&tmp);
-
-        let launch_cmd = build_elevated_powershell_script_command(script);
+        let launch_cmd = build_elevated_inline_powershell_command(&ps_body);
         assert!(
             launch_cmd.contains(r"WindowsPowerShell\v1.0\powershell.exe'"),
             "must launch absolute powershell.exe path instead of current_exe: {launch_cmd}"
         );
         assert!(launch_cmd.contains("-WindowStyle Hidden"));
-        assert!(launch_cmd.contains("John O''Brien"));
+        assert!(launch_cmd.contains("-EncodedCommand"));
+        assert!(!launch_cmd.contains("\"-File\""));
+
+        let encoded = encode_ps_utf16le_base64(&ps_body);
+        let decoded_bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        let decoded_u16: Vec<u16> = decoded_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&decoded_u16).unwrap(), ps_body);
 
         let cert_cmd = build_elevated_certutil_command(&[
             "-addstore",
@@ -556,33 +631,5 @@ mod tests {
             build_elevated_icacls_command(&[r"C:\Windows\System32\drivers\etc\hosts", "/reset"]);
         assert!(reset_cmd.contains(r"System32\icacls.exe'"));
         assert!(reset_cmd.contains("/reset"));
-    }
-
-    #[test]
-    fn elevated_helper_reads_and_cleans_payload_path_containing_spaces() {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("baozi space dir {}-{ts}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let payload_path = dir.join("write hosts payload.json");
-        fs::write(&payload_path, "{invalid").unwrap();
-
-        let args = vec![
-            r"C:\Program Files\Baozi\baozi.exe".to_string(),
-            "--baozi-elevated".to_string(),
-            "write-hosts".to_string(),
-            payload_path.to_string_lossy().to_string(),
-        ];
-
-        assert_eq!(run_elevated_helper(&args), Some(1));
-        assert!(
-            !payload_path.exists(),
-            "helper must clean up payload file at spaced path after handling"
-        );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

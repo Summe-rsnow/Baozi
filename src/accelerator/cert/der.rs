@@ -38,28 +38,8 @@ pub(super) fn build_san_entries(host: &str) -> Vec<Vec<u8>> {
         return vec![der_tlv(0x87, &octets)];
     }
 
-    let mut dns_names = vec![host.to_string()];
-
-    // Add wildcard SAN `*.<parent>` when parent has at least 2 labels (e.g. `store.steampowered.com` -> `*.steampowered.com`)
-    // or `*.<host>` for 2-label domains like `steamcommunity.com`.
-    let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
-    if labels.len() >= 3 {
-        let parent = labels[1..].join(".");
-        let wildcard = format!("*.{parent}");
-        if !dns_names.contains(&wildcard) {
-            dns_names.push(wildcard);
-        }
-    } else if labels.len() == 2 {
-        let wildcard = format!("*.{host}");
-        if !dns_names.contains(&wildcard) {
-            dns_names.push(wildcard);
-        }
-    }
-
-    dns_names
-        .into_iter()
-        .map(|name| der_tlv(0x82, name.as_bytes()))
-        .collect()
+    // Emit the exact requested hostname only (never widen to parent wildcards like `*.co.uk`).
+    vec![der_tlv(0x82, host.as_bytes())]
 }
 
 fn der_len(len: usize) -> Vec<u8> {
@@ -271,6 +251,39 @@ pub(super) fn sign_x509_certificate(
     let sig_alg = encode_ecdsa_sha256_alg_id();
     let sig_bits = der_bit_string(0, sig.as_ref());
     Ok(der_sequence(&[tbs_der.to_vec(), sig_alg, sig_bits]))
+}
+
+/// Extracts the raw `subjectPublicKey` bit-string bytes (excluding the `unused_bits` byte)
+/// from a DER-encoded X.509 certificate so loaded keys can be verified against their cert.
+pub(crate) fn parse_cert_spki_pub_key(der: &[u8]) -> Option<&[u8]> {
+    let (tag, cert_body, _) = read_der_tlv(der)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    if tbs.first().copied() == Some(0xA0) {
+        let (_, _, rest) = read_der_tlv(tbs)?;
+        tbs = rest;
+    }
+    // Skip serialNumber, signature, issuer, validity, subject
+    for _ in 0..5 {
+        let (_, _, rest) = read_der_tlv(tbs)?;
+        tbs = rest;
+    }
+    let (spki_tag, spki, _) = read_der_tlv(tbs)?;
+    if spki_tag != 0x30 {
+        return None;
+    }
+    // Skip algorithmIdentifier
+    let (_, _, rest_spki) = read_der_tlv(spki)?;
+    let (bs_tag, bs_bytes, _) = read_der_tlv(rest_spki)?;
+    if bs_tag != 0x03 || bs_bytes.first().copied() != Some(0) {
+        return None;
+    }
+    Some(&bs_bytes[1..])
 }
 
 /// Reads the `notAfter` timestamp from a DER-encoded X.509 certificate and formats it as RFC 3339.

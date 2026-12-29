@@ -160,7 +160,13 @@ pub fn uninstall_root_ca() {
 }
 
 pub fn open_cert_directory() {
-    let dir = cert_dir();
+    let dir = match cert_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            notices().notify_bad(format!("定位证书目录失败：{err}"));
+            return;
+        }
+    };
     spawn(async move {
         let dir_for_create = dir.clone();
         let _ = blocking(move || std::fs::create_dir_all(&dir_for_create)).await;

@@ -55,6 +55,9 @@ pub enum ScriptEditorTarget {
 pub(super) struct TestModeState(pub bool);
 
 #[derive(Default, Clone, PartialEq)]
+pub(super) struct PrefsCorruptState(pub bool);
+
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct ActiveRouteState(pub Route);
 
 #[derive(Default, Clone, PartialEq)]
@@ -197,6 +200,9 @@ pub(super) struct FarmingSummaryDialogState(pub Option<FarmingSessionSummary>);
 
 pub(super) fn test_mode_sig() -> Signal<TestModeState> {
     global::<TestModeState>()
+}
+pub(super) fn prefs_corrupt_sig() -> Signal<PrefsCorruptState> {
+    global::<PrefsCorruptState>()
 }
 pub(super) fn route_sig() -> Signal<ActiveRouteState> {
     global::<ActiveRouteState>()

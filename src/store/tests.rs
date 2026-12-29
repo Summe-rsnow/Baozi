@@ -123,6 +123,53 @@ fn dpapi_protects_and_unprotects_steam_session_cookies() {
     let (restored, migrated) = unprotect_steam_session(&protected);
     assert!(!migrated);
     assert_eq!(restored, session);
+
+    use super::prefs::{protect_upstream_proxy, unprotect_upstream_proxy};
+    let cred_proxy = "socks5://alice:s3cr3t@127.0.0.1:1080";
+    let protected_proxy = protect_upstream_proxy(cred_proxy);
+    assert!(protected_proxy.starts_with("dpapi:v1:"));
+    assert!(!protected_proxy.contains("s3cr3t"));
+    let (restored_proxy, mig_proxy) = unprotect_upstream_proxy(&protected_proxy);
+    assert!(!mig_proxy);
+    assert_eq!(restored_proxy, cred_proxy);
+    assert_eq!(
+        protect_upstream_proxy("http://127.0.0.1:7890"),
+        "http://127.0.0.1:7890"
+    );
+}
+
+#[test]
+fn corrupt_prefs_triggers_fail_closed_recovery_and_steam_session_debug_redacts() {
+    use super::prefs::{decode_prefs_with_recovery, unprotect_upstream_proxy};
+    use crate::farming::SteamWebSession;
+
+    let (prefs, corrupt, backup) = decode_prefs_with_recovery(Some("{not-valid-json".into()));
+    assert!(corrupt);
+    assert_eq!(backup.as_deref(), Some("{not-valid-json"));
+    assert!(prefs.accelerator_config.upstream_proxy.is_empty());
+
+    let (plain_proxy, mig_plain) = unprotect_upstream_proxy("http://127.0.0.1:7890");
+    assert_eq!(plain_proxy, "http://127.0.0.1:7890");
+    assert!(!mig_plain);
+
+    let (cred_proxy, mig_cred) = unprotect_upstream_proxy("http://alice:s3cr3t@127.0.0.1:7890");
+    assert_eq!(cred_proxy, "http://alice:s3cr3t@127.0.0.1:7890");
+    assert!(mig_cred);
+
+    let session = SteamWebSession {
+        steam_login_secure: "76561198000000020%7C%7Csuper-secret-jwt".to_string(),
+        session_id: "secret-sid-42".to_string(),
+    };
+    let dbg = format!("{session:?}");
+    assert!(
+        !dbg.contains("super-secret-jwt"),
+        "debug leaked token: {dbg}"
+    );
+    assert!(
+        !dbg.contains("secret-sid-42"),
+        "debug leaked sessionid: {dbg}"
+    );
+    assert!(dbg.contains("configured: true"));
 }
 
 #[test]

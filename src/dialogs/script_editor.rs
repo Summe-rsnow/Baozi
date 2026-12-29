@@ -79,6 +79,22 @@ fn script_editor_content(target: ScriptEditorTarget) -> impl IntoElement {
     }
 }
 
+fn copy_script_source(source: String, ok_msg: &'static str) {
+    let answer = set_clipboard_text(source);
+    Owner::detached().run(|| {
+        spawn(async move {
+            match answer.await {
+                ClipboardWrite::Written | ClipboardWrite::Requested => {
+                    store::notices().notify_ok(ok_msg);
+                }
+                ClipboardWrite::Failed => {
+                    store::notices().notify_bad("复制脚本源码失败：系统剪贴板拒绝写入");
+                }
+            }
+        });
+    });
+}
+
 fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElement {
     let source_for_copy = script.source.clone();
     let has_description = !script.description.is_empty();
@@ -120,8 +136,7 @@ fn script_preview_content(script: crate::scripts::UserScript) -> impl IntoElemen
                             .child(status_badge("只读预览", ValueTone::Info)),
                     )
                     .child(action_sm(ButtonKind::Secondary, "复制源码", move || {
-                        drop(set_clipboard_text(source_for_copy.clone()));
-                        store::notices().notify_ok("已复制内置脚本源码");
+                        copy_script_source(source_for_copy.clone(), "已复制内置脚本源码");
                     })),
             )
             .child(
@@ -245,8 +260,7 @@ fn script_editable_content(
                         ButtonKind::Secondary,
                         "复制源码",
                         move || {
-                            drop(set_clipboard_text(source_sig.get_untracked()));
-                            store::notices().notify_ok("已复制脚本源码");
+                            copy_script_source(source_sig.get_untracked(), "已复制脚本源码");
                         },
                     )),
             )

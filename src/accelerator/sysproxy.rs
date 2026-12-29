@@ -18,12 +18,16 @@ pub struct SystemProxySnapshot {
 const DEFAULT_PROXY_OVERRIDE: &str = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
 const SNAPSHOT_FILENAME: &str = "sysproxy-snapshot.json";
 
+fn try_sysproxy_snapshot_path() -> Result<PathBuf, String> {
+    let dir = super::cert::cert_dir()?;
+    dir.parent()
+        .map(|p| p.join(SNAPSHOT_FILENAME))
+        .ok_or_else(|| "Unable to resolve Baozi data directory for proxy snapshot".to_string())
+}
+
 /// Returns `%LOCALAPPDATA%\Baozi\sysproxy-snapshot.json` (or platform equivalent).
 pub fn sysproxy_snapshot_path() -> PathBuf {
-    super::cert::cert_dir()
-        .parent()
-        .map(|p| p.join(SNAPSHOT_FILENAME))
-        .unwrap_or_else(|| std::env::temp_dir().join("Baozi").join(SNAPSHOT_FILENAME))
+    try_sysproxy_snapshot_path().unwrap_or_default()
 }
 
 /// Atomically persists the pre-enable system proxy snapshot so an unclean exit
@@ -138,7 +142,7 @@ fn replace_snapshot_atomic(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn persist_system_proxy_snapshot(snapshot: &SystemProxySnapshot) -> Result<(), String> {
-    persist_snapshot_to_path(&sysproxy_snapshot_path(), snapshot)
+    persist_snapshot_to_path(&try_sysproxy_snapshot_path()?, snapshot)
 }
 
 pub(crate) fn load_snapshot_from_path(path: &Path) -> Result<Option<SystemProxySnapshot>, String> {
@@ -171,13 +175,15 @@ pub(crate) fn clear_snapshot_at_path(path: &Path) {
 }
 
 pub(crate) fn clear_system_proxy_snapshot() {
-    clear_snapshot_at_path(&sysproxy_snapshot_path());
+    if let Ok(path) = try_sysproxy_snapshot_path() {
+        clear_snapshot_at_path(&path);
+    }
 }
 
 /// Crash-safe startup recovery: if a stale pre-enable system proxy snapshot exists on disk,
 /// restores those HKCU proxy settings and deletes the snapshot file.
 pub fn cleanup_stale_sysproxy_on_startup() -> Result<bool, String> {
-    let path = sysproxy_snapshot_path();
+    let path = try_sysproxy_snapshot_path()?;
     let Some(snapshot) = load_snapshot_from_path(&path)? else {
         return Ok(false);
     };

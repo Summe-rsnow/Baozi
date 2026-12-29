@@ -12,7 +12,6 @@ pub use ca::{CertificateAuthority, DynamicCertResolver, ensure_ca_files};
 pub use trust_store::{
     inspect_ca_status, inspect_ca_status_in_dir, install_ca_windows, uninstall_ca_windows,
 };
-pub(crate) use trust_store::{install_ca_machine_direct, uninstall_ca_machine_direct};
 
 pub const ROOT_CA_COMMON_NAME: &str = "Baozi Local Steam Root CA";
 pub const ROOT_CA_ORG: &str = "Baozi";
@@ -30,27 +29,32 @@ pub enum CertStatus {
     },
 }
 
-/// Returns `%LOCALAPPDATA%\Baozi\certs` (or a fallback directory if unavailable).
-pub fn cert_dir() -> PathBuf {
+/// Returns `%LOCALAPPDATA%\Baozi\certs` (or platform equivalent), failing closed if unavailable
+/// instead of falling back to a shared temp directory.
+pub fn cert_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
             && !local_app_data.trim().is_empty()
         {
-            return PathBuf::from(local_app_data).join("Baozi").join("certs");
+            return Ok(PathBuf::from(local_app_data).join("Baozi").join("certs"));
         }
+        Err(
+            "LOCALAPPDATA is unavailable; refusing to store Root CA in a temp directory"
+                .to_string(),
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
         if let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            return PathBuf::from(home)
+            return Ok(PathBuf::from(home)
                 .join(".local")
                 .join("share")
                 .join("baozi")
-                .join("certs");
+                .join("certs"));
         }
+        Err("HOME is unavailable; refusing to store Root CA in a temp directory".to_string())
     }
-    std::env::temp_dir().join("Baozi").join("certs")
 }

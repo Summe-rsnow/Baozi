@@ -15,8 +15,7 @@ pub const BAOZI_HOSTS_END: &str = "# Baozi-End";
 pub fn system_hosts_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-        PathBuf::from(root)
+        elevate::system_root_dir()
             .join("System32")
             .join("drivers")
             .join("etc")
@@ -128,8 +127,7 @@ pub(crate) fn read_hosts_file(path: &Path) -> Result<String, String> {
 }
 
 /// Atomically replaces `path` via a unique sibling temp file and OS atomic rename/replace.
-/// Falls back to direct `fs::write` only when rename fails with a non-permission error
-/// (for instance, when AV software holds a read/write-shared handle without delete sharing).
+/// Never falls back to truncating in-place writes so failures leave the existing file intact.
 pub(crate) fn write_hosts_file_atomic(path: &Path, content: &str) -> io::Result<()> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -178,16 +176,13 @@ pub(crate) fn write_hosts_file_atomic(path: &Path, content: &str) -> io::Result<
         Ok(()) => Ok(()),
         Err(err) => {
             let _ = fs::remove_file(&tmp_path);
-            if err.kind() == io::ErrorKind::PermissionDenied {
-                return Err(err);
-            }
-            fs::write(path, content)
+            Err(err)
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
@@ -227,7 +222,7 @@ fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
@@ -286,27 +281,6 @@ pub fn cleanup_stale_hosts_on_startup() -> Result<bool, String> {
 /// Restores default inherited Windows ACL permissions on the system hosts file (`icacls /reset`).
 pub fn restore_system_hosts_permissions() -> Result<(), String> {
     elevate::request_restore_hosts_permissions()
-}
-
-/// Direct (already-elevated) write used by `elevate::run_elevated_helper`.
-pub(crate) fn write_system_hosts_direct(domains: &[String]) -> Result<(), String> {
-    let path = system_hosts_path();
-    let original = read_hosts_file(&path)?;
-    let updated = apply_hosts_block(&original, domains);
-    write_hosts_file_atomic(&path, &updated)
-        .map_err(|e| format!("Elevated write to {} failed: {e}", path.display()))
-}
-
-/// Direct (already-elevated) clear used by `elevate::run_elevated_helper`.
-pub(crate) fn clear_system_hosts_direct() -> Result<(), String> {
-    let path = system_hosts_path();
-    let original = read_hosts_file(&path)?;
-    if !has_baozi_hosts_block(&original) {
-        return Ok(());
-    }
-    let cleaned = remove_hosts_block(&original);
-    write_hosts_file_atomic(&path, &cleaned)
-        .map_err(|e| format!("Elevated cleanup of {} failed: {e}", path.display()))
 }
 
 fn detect_line_ending(content: &str) -> &'static str {

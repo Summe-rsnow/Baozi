@@ -19,14 +19,16 @@ use super::getters::notices;
 use super::keymap::{desktop_keymap, load_persisted_keymap};
 use super::state::{
     AccelConfigState, AccountOrderState, AccountOverridesState, CloseBehaviorState,
-    FarmingSettingsState, FarmingSnapshotState, LastLoggedInAccountState, RouteHistoryState,
-    ScriptsState, SteamPathOverrideState, TestModeState, ThemeModeState, accel_config_sig,
-    account_order_sig, account_overrides_sig, close_behavior_sig, ensure_engine, ensure_farmer,
-    farming_settings_sig, farming_snapshot_sig, last_logged_in_account_sig, route_history_sig,
-    scripts_sig, steam_path_override_sig, test_mode_sig, theme_mode_sig,
+    FarmingSettingsState, FarmingSnapshotState, LastLoggedInAccountState, PrefsCorruptState,
+    RouteHistoryState, ScriptsState, SteamPathOverrideState, TestModeState, ThemeModeState,
+    accel_config_sig, account_order_sig, account_overrides_sig, close_behavior_sig, ensure_engine,
+    ensure_farmer, farming_settings_sig, farming_snapshot_sig, last_logged_in_account_sig,
+    prefs_corrupt_sig, route_history_sig, scripts_sig, steam_path_override_sig, test_mode_sig,
+    theme_mode_sig,
 };
 
 const PREFS_STORAGE_KEY: &str = "baozi.prefs.v1";
+const PREFS_CORRUPT_BACKUP_KEY: &str = "baozi.prefs.v1.corrupt";
 const DPAPI_PREFIX: &str = "dpapi:v1:";
 const DPAPI_ENTROPY: &[u8] = b"com.xcmm.baozi.steam.session.v1";
 
@@ -114,6 +116,43 @@ pub(super) fn unprotect_steam_session(session: &SteamWebSession) -> (SteamWebSes
         },
         m1 || m2,
     )
+}
+
+pub(super) fn protect_upstream_proxy(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with(DPAPI_PREFIX) {
+        return trimmed.to_owned();
+    }
+    let has_creds = trimmed.contains('@')
+        || crate::accelerator::UpstreamProxy::parse(trimmed)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.username.is_some() || p.password.is_some());
+    if has_creds {
+        protect_secret(trimmed)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Returns `(decrypted_upstream_proxy, migrated_from_plaintext_creds)`.
+pub(super) fn unprotect_upstream_proxy(stored: &str) -> (String, bool) {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return (String::new(), false);
+    }
+    if trimmed.starts_with(DPAPI_PREFIX) {
+        return unprotect_secret(trimmed);
+    }
+    let has_creds = trimmed.contains('@')
+        || crate::accelerator::UpstreamProxy::parse(trimmed)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.username.is_some() || p.password.is_some());
+    (trimmed.to_owned(), has_creds)
 }
 
 pub(super) fn protect_secret(plain: &str) -> String {
@@ -325,18 +364,25 @@ fn dpapi_unprotect(_cipher: &[u8]) -> Result<Vec<u8>, String> {
     Err("Windows DPAPI is not available on this platform".to_string())
 }
 
-/// Persists current preferences and configs into NSH `Storage`, encrypting Steam cookies via DPAPI.
+/// Persists current preferences and configs into NSH `Storage`, encrypting Steam cookies
+/// and upstream proxy credentials via DPAPI. Refuses to overwrite a corrupted prefs blob.
 pub(super) fn persist_prefs() {
     if test_mode_sig().get_untracked().0 {
         return;
     }
+    if prefs_corrupt_sig().get_untracked().0 {
+        log::warn!("skipping prefs save to avoid overwriting backed-up corrupt prefs");
+        return;
+    }
+    let mut accelerator_config = accel_config_sig().get_untracked().0;
+    accelerator_config.upstream_proxy = protect_upstream_proxy(&accelerator_config.upstream_proxy);
     let mut farming_settings = farming_settings_sig().get_untracked().0;
     farming_settings.session = protect_steam_session(&farming_settings.session);
 
     let prefs = BaoziPrefs {
         theme_mode: theme_mode_sig().get_untracked().0,
         close_behavior: close_behavior_sig().get_untracked().0,
-        accelerator_config: accel_config_sig().get_untracked().0,
+        accelerator_config,
         scripts: scripts_sig().get_untracked().0,
         steam_path_override: steam_path_override_sig().get_untracked().0,
         account_overrides: account_overrides_sig().get_untracked().0,
@@ -359,20 +405,48 @@ pub(super) fn persist_prefs() {
     }
 }
 
+pub(super) fn decode_prefs_with_recovery(
+    raw: Option<String>,
+) -> (BaoziPrefs, bool, Option<String>) {
+    match raw {
+        None => (BaoziPrefs::default(), false, None),
+        Some(text) => match serde_json::from_str::<BaoziPrefs>(&text) {
+            Ok(parsed) => (parsed, false, None),
+            Err(err) => {
+                log::error!("corrupt Baozi preferences JSON; preserving backup: {err}");
+                (BaoziPrefs::default(), true, Some(text))
+            }
+        },
+    }
+}
+
 /// Initializes Baozi's reactive store. When `test_mode` is true, skips OS registry,
 /// Hosts cleanup, certutil, Steam disk probes, and background auto-starts.
 pub fn load(test_mode: bool) {
     test_mode_sig().set(TestModeState(test_mode));
+    prefs_corrupt_sig().set(PrefsCorruptState(false));
     let _ = ensure_engine();
     let farmer = ensure_farmer();
 
-    let mut prefs = if test_mode {
-        BaoziPrefs::default()
+    let (mut prefs, prefs_corrupt, corrupt_raw) = if test_mode {
+        (BaoziPrefs::default(), false, None)
     } else {
-        Storage::get_item(PREFS_STORAGE_KEY)
-            .and_then(|raw| serde_json::from_str::<BaoziPrefs>(&raw).ok())
-            .unwrap_or_default()
+        decode_prefs_with_recovery(Storage::get_item(PREFS_STORAGE_KEY))
     };
+    if prefs_corrupt {
+        prefs_corrupt_sig().set(PrefsCorruptState(true));
+        if let Some(raw) = corrupt_raw
+            && let Err(err) = Storage::set_item(PREFS_CORRUPT_BACKUP_KEY, raw)
+        {
+            log::error!("failed to back up corrupt Baozi preferences: {err}");
+        }
+        notices()
+            .notify_bad("本地配置文件已损坏，已保留原始备份并暂停覆盖写入，请检查或重置后重启");
+    }
+
+    let (decrypted_proxy, migrated_proxy) =
+        unprotect_upstream_proxy(&prefs.accelerator_config.upstream_proxy);
+    prefs.accelerator_config.upstream_proxy = decrypted_proxy;
 
     let (decrypted_session, migrated_cookies) =
         unprotect_steam_session(&prefs.farming_settings.session);
@@ -411,7 +485,7 @@ pub fn load(test_mode: bool) {
 
     load_persisted_keymap();
 
-    if migrated_cookies {
+    if (migrated_cookies || migrated_proxy) && !prefs_corrupt {
         persist_prefs();
     }
 

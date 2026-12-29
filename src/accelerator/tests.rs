@@ -139,12 +139,36 @@ fn ca_and_dynamic_leaf_certs_validate_and_evict_lru() {
     assert_eq!(ca.ca_cert_der(), ca_reloaded.ca_cert_der());
     assert_eq!(ca.thumbprint_sha1(), ca_reloaded.thumbprint_sha1());
 
-    let resolver = DynamicCertResolver::with_capacity(Arc::new(ca_reloaded), 3);
+    let mut test_cfg = AcceleratorConfig::default_steam_preset();
+    test_cfg.rules.push(AccelerateRule {
+        id: "test-lru".to_string(),
+        group: SteamGroupId::Store,
+        name: "Test LRU".to_string(),
+        enabled: true,
+        match_domains: vec!["b.com".into(), "c.com".into(), "d.com".into()],
+        forward_domain: None,
+        forward_ip: None,
+        proxy_type: ProxyType::ReverseProxy,
+        sni_override: None,
+        ignore_ssl_cert_verification: false,
+    });
+    let resolver =
+        DynamicCertResolver::with_capacity_and_config(Arc::new(ca_reloaded), 3, test_cfg);
     let ck1 = resolver
         .resolve_for_host("store.steampowered.com")
         .expect("mint leaf cert");
     assert_eq!(ck1.cert.len(), 2);
     assert_eq!(resolver.cached_count(), 1);
+    // Disallowed non-configured host must be rejected.
+    assert!(resolver.resolve_for_host("evil.example.com").is_err());
+    // Leaf cert must not widen SAN to wildcard parent (`*.steampowered.com`).
+    assert!(
+        !ck1.cert[0]
+            .as_ref()
+            .windows(b"*.steampowered.com".len())
+            .any(|w| w == b"*.steampowered.com"),
+        "leaf cert must not contain wildcard parent SAN"
+    );
 
     let ck2 = resolver
         .resolve_for_host("STORE.STEAMPOWERED.COM")
@@ -175,12 +199,6 @@ fn engine_requires_configured_upstream_proxy_before_starting() {
         .start(cfg, Vec::new())
         .expect_err("starting without upstream proxy must fail with clear guidance");
     assert!(err.contains("上游代理"), "unexpected error: {err}");
-}
-
-#[test]
-fn elevated_helper_returns_none_for_normal_args() {
-    let args = vec!["baozi.exe".to_string(), "--minimized".to_string()];
-    assert_eq!(AcceleratorEngine::run_elevated_helper(&args), None);
 }
 
 #[test]
@@ -367,6 +385,18 @@ fn loopback_tls_reverse_proxy_verifies_upstream_injects_scripts_and_protects_gm_
         assert!(html.contains("data-baozi-script=\"builtin-age-gate-bypass\""));
         assert!(html.contains(&session_token));
         assert!(metrics.scripts_injected.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+
+        // 3b. Reverse proxy rejects unmatched hosts (must not act as open proxy).
+        sender.ready().await.unwrap();
+        let unmatched_req = Request::builder()
+            .method("GET")
+            .uri("/")
+            .header(header::HOST, "evil.example.com")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let unmatched_resp = sender.send_request(unmatched_req).await.unwrap();
+        assert_eq!(unmatched_resp.status(), StatusCode::FORBIDDEN);
+        let _ = unmatched_resp.into_body().collect().await.unwrap();
 
         // 4. GM_XHR security checks:
         // 4a. Evil Origin on OPTIONS must be rejected (never Access-Control-Allow-Origin: *)

@@ -27,10 +27,17 @@ mod win_steam {
     use std::thread;
     use std::time::Duration;
 
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn SetDllDirectoryW(lp_path_name: *const u16) -> i32;
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+        fn LoadLibraryExW(
+            lp_lib_file_name: *const u16,
+            h_file: *mut c_void,
+            dw_flags: u32,
+        ) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
         fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
     }
@@ -66,17 +73,19 @@ mod win_steam {
 
     impl SteamClientSession {
         pub fn connect(steam_dir: Option<&Path>) -> Result<Self, String> {
-            let (dir, dll_path) = locate_steamclient64(steam_dir)?;
+            let (_dir, dll_path) = locate_steamclient64(steam_dir)?;
 
             unsafe {
-                let dir_wide = to_wide_null(&dir);
-                let _ = SetDllDirectoryW(dir_wide.as_ptr());
+                // Lock default DLL search directories to System32 (never CWD/temp work dir) and
+                // load `steamclient64.dll` with sibling dependencies scoped strictly to its own folder.
+                let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 
                 let dll_wide = to_wide_null(&dll_path);
-                let module = LoadLibraryW(dll_wide.as_ptr());
-                // Immediately restore default DLL search order so subsequent loads cannot
-                // be hijacked from the Steam installation directory.
-                let _ = SetDllDirectoryW(std::ptr::null());
+                let module = LoadLibraryExW(
+                    dll_wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
                 if module.is_null() {
                     return Err(format!(
                         "无法加载 steamclient64.dll ({})",

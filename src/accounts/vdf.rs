@@ -6,7 +6,11 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_VDF_DEPTH: usize = 64;
 
 /// A parsed Valve KeyValues (VDF) node value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +160,7 @@ pub fn ensure_section_ci(
 pub fn parse_vdf(input: &str) -> Result<Vec<(String, VdfValue)>, String> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut parser = Parser::new(input);
-    parser.parse_entries(false)
+    parser.parse_entries(false, 0)
 }
 
 /// Serializes an ordered list of VDF entries back into Valve KeyValues text format.
@@ -262,7 +266,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_entries(&mut self, inside_braces: bool) -> Result<Vec<(String, VdfValue)>, String> {
+    fn parse_entries(
+        &mut self,
+        inside_braces: bool,
+        depth: usize,
+    ) -> Result<Vec<(String, VdfValue)>, String> {
+        if depth > MAX_VDF_DEPTH {
+            return Err(format!(
+                "VDF 解析失败：嵌套深度超过上限 ({MAX_VDF_DEPTH})（位置 {}）",
+                self.pos
+            ));
+        }
         let mut entries = Vec::new();
         loop {
             self.skip_ws_and_comments();
@@ -299,7 +313,7 @@ impl<'a> Parser<'a> {
                     match self.peek() {
                         Some('{') => {
                             self.advance();
-                            let children = self.parse_entries(true)?;
+                            let children = self.parse_entries(true, depth + 1)?;
                             self.skip_optional_conditional();
                             entries.push((key, VdfValue::Section(children)));
                         }
@@ -395,9 +409,11 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 
 /// Writes `content` to `path`, creating a `<path>.bak` backup first if `path` exists.
 ///
-/// Uses a temporary file in the same directory and renames it into place so partial writes
-/// cannot corrupt the target file.
+/// Uses a unique sibling temp file with `create_new` + `sync_all()` and OS atomic replace so
+/// partial or failed writes never truncate or corrupt the target file.
 pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> {
+    static VDF_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败 ({}): {}", parent.display(), e))?;
@@ -415,25 +431,60 @@ pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> 
         })?;
     }
 
-    let mut tmp_os = OsString::from(path.as_os_str());
-    tmp_os.push(".baozi.tmp");
-    let tmp_path = PathBuf::from(tmp_os);
-
-    fs::write(&tmp_path, content.as_bytes())
-        .map_err(|e| format!("写入临时文件失败 ({}): {}", tmp_path.display(), e))?;
-
-    if let Err(rename_err) = fs::rename(&tmp_path, path) {
-        // Fallback if target is briefly locked on Windows
-        if let Err(write_err) = fs::write(path, content.as_bytes()) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "替换目标文件失败 ({}): rename={}, write={}",
-                path.display(),
-                rename_err,
-                write_err
-            ));
+    let pid = std::process::id();
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for _ in 0..16 {
+        let seq = VDF_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_os = OsString::from(path.as_os_str());
+        tmp_os.push(format!(".baozi.{pid}.{seq}.tmp"));
+        let candidate = PathBuf::from(tmp_os);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "创建临时文件失败 ({}): {}",
+                    candidate.display(),
+                    err
+                ));
+            }
         }
+    }
+
+    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
+        return Err("创建唯一临时 VDF 文件失败".to_string());
+    };
+
+    if let Err(err) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
         let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "写入临时文件失败 ({}): {}",
+            tmp_path.display(),
+            err
+        ));
+    }
+    drop(file);
+
+    if let Err(rename_err) = crate::accelerator::hosts::replace_file_atomic(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "原子替换目标文件失败 ({}): {}",
+            path.display(),
+            rename_err
+        ));
     }
 
     Ok(())
@@ -541,5 +592,13 @@ mod tests {
         assert!(parse_vdf("\"root\" { \"k\" \"v\"").is_err());
         assert!(parse_vdf("\"root\" { \"unclosed ").is_err());
         assert!(parse_vdf("\"root\" }").is_err());
+
+        let deep = format!(
+            "{}{}",
+            "\"a\" { ".repeat(MAX_VDF_DEPTH + 2),
+            "} ".repeat(MAX_VDF_DEPTH + 2)
+        );
+        let err = parse_vdf(&deep).expect_err("deeply nested VDF must fail cleanly");
+        assert!(err.contains("嵌套深度"), "unexpected error: {err}");
     }
 }

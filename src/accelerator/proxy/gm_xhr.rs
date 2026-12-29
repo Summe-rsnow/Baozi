@@ -131,6 +131,12 @@ pub(crate) fn validate_gm_xhr_url(
             "Missing host in GM_xhr URL".to_string(),
         ));
     };
+    if host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid characters in GM_xhr host".to_string(),
+        ));
+    }
     if !allow_private && is_disallowed_ssrf_host(host) {
         return Err((
             StatusCode::FORBIDDEN,
@@ -277,6 +283,15 @@ pub(super) async fn handle_gm_xhr_request(
         }
     };
 
+    // Bound concurrent blocking `ureq` calls so runaway scripts cannot starve Tokio's blocking pool.
+    let Ok(gm_permit) = Arc::clone(&state.gm_xhr_limit).try_acquire_owned() else {
+        return gm_xhr_json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({ "error": "Too many concurrent GM_xhr requests" }).to_string(),
+            origin_header.as_deref(),
+        );
+    };
+
     let url_check = xhr_req.url.clone();
     let allow_private = state.allow_private_proxy_targets;
     let use_upstream_proxy = state.upstream_proxy.is_some();
@@ -306,6 +321,7 @@ pub(super) async fn handle_gm_xhr_request(
 
     let proxy_url = state.upstream_proxy.as_ref().map(|p| p.ureq_proxy_url());
     let result = tokio::task::spawn_blocking(move || {
+        let _permit = gm_permit;
         execute_gm_xhr(xhr_req, proxy_url.as_deref(), pinned_addrs)
     })
     .await;
@@ -341,7 +357,7 @@ fn execute_gm_xhr(
     let configured_proxy = match proxy_url {
         Some(url) => Some(
             ureq::Proxy::new(url)
-                .map_err(|e| format!("Invalid upstream proxy URL for GM_xmlhttpRequest: {e}"))?,
+                .map_err(|_| "Invalid upstream proxy URL for GM_xmlhttpRequest".to_string())?,
         ),
         None => None,
     };

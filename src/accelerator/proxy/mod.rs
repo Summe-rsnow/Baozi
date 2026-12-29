@@ -45,6 +45,7 @@ pub(crate) use tls_mitm::{
 const MAX_LOG_ENTRIES: usize = 500;
 pub(super) const MAX_INJECTABLE_HTML_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_BUFFERED_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_CONCURRENT_GM_XHR: usize = 16;
 pub(super) const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 pub(super) const UPSTREAM_TLS_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -110,6 +111,7 @@ pub(crate) struct ProxyState {
     pub upstream_pool: Arc<tls_mitm::UpstreamConnPool>,
     pub upstream_proxy: Option<UpstreamProxy>,
     pub conn_limit: Arc<Semaphore>,
+    pub gm_xhr_limit: Arc<Semaphore>,
     pub metrics: Arc<ProxyMetrics>,
     pub logs: Arc<Mutex<VecDeque<ProxyLogEntry>>>,
     /// Passively captured `(steamLoginSecure, sessionid)` from `steamcommunity.com` requests
@@ -192,6 +194,7 @@ impl ProxyState {
             upstream_pool: Arc::new(tls_mitm::UpstreamConnPool::new()),
             upstream_proxy,
             conn_limit: Arc::new(Semaphore::new(server::MAX_CONCURRENT_PROXY_CONNS)),
+            gm_xhr_limit: Arc::new(Semaphore::new(MAX_CONCURRENT_GM_XHR)),
             metrics,
             logs,
             captured_steam_session: Arc::new(Mutex::new(None)),

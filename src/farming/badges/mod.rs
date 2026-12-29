@@ -19,11 +19,21 @@ pub use parser::{parse_badges_html, parse_gamecard_html};
 pub(crate) const SCAN_CANCELLED_ERR: &str = "扫描已取消";
 
 /// Steam Community web authentication cookies used solely to read the user's own badges page.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SteamWebSession {
     pub steam_login_secure: String,
     pub session_id: String,
+}
+
+impl std::fmt::Debug for SteamWebSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteamWebSession")
+            .field("configured", &self.is_configured())
+            .field("has_session_id", &(!self.session_id.trim().is_empty()))
+            .field("steam_id64", &self.steam_id64())
+            .finish()
+    }
 }
 
 impl SteamWebSession {

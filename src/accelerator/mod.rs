@@ -19,7 +19,6 @@ pub use cert::{
     install_ca_windows, uninstall_ca_windows,
 };
 pub use config::{AccelerateRule, AcceleratorConfig, ProxyMode, ProxyType, SteamGroupId};
-pub use elevate::run_elevated_helper;
 pub use engine::AcceleratorEngine;
 pub use hosts::{
     BAOZI_HOSTS_END, BAOZI_HOSTS_START, apply_hosts_block, cleanup_stale_hosts_on_startup,
