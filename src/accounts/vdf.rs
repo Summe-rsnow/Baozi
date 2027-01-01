@@ -410,7 +410,6 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 /// Uses a unique sibling temp file with `create_new` + `sync_all()` and OS atomic replace so
 /// partial or failed writes never truncate or corrupt the target file.
 pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> {
-
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败 ({}): {}", parent.display(), e))?;
