@@ -1,9 +1,7 @@
 //! Windows HKCU Internet Settings System Proxy snapshot, apply, and guaranteed restore.
 
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,98 +45,8 @@ pub(crate) fn persist_snapshot_to_path(
     let json = serde_json::to_string(snapshot)
         .map_err(|e| format!("Failed to serialize system proxy snapshot: {e}"))?;
 
-    static SNAP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(SNAPSHOT_FILENAME);
-    let pid = std::process::id();
-
-    let mut tmp_path = None;
-    let mut tmp_file = None;
-    for _ in 0..16 {
-        let seq = SNAP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!("{file_name}.{pid}.{seq}.tmp"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(f) => {
-                tmp_path = Some(candidate);
-                tmp_file = Some(f);
-                break;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "Failed to create temp snapshot {}: {e}",
-                    candidate.display()
-                ));
-            }
-        }
-    }
-    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
-        return Err("Failed to allocate unique temp snapshot file".to_string());
-    };
-
-    file.write_all(json.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            format!("Failed to write temp snapshot {}: {e}", tmp_path.display())
-        })?;
-    drop(file);
-    replace_snapshot_atomic(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        format!("Failed to persist snapshot {}: {e}", path.display())
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn replace_snapshot_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            lp_existing_file_name: *const u16,
-            lp_new_file_name: *const u16,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    let src_wide: Vec<u16> = src
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let dst_wide: Vec<u16> = dst
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let ok = unsafe {
-        MoveFileExW(
-            src_wide.as_ptr(),
-            dst_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn replace_snapshot_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::rename(src, dst)
+    bento::fs::write_string_atomic(path, &json)
+        .map_err(|e| format!("Failed to persist snapshot {}: {e}", path.display()))
 }
 
 pub(crate) fn persist_system_proxy_snapshot(snapshot: &SystemProxySnapshot) -> Result<(), String> {

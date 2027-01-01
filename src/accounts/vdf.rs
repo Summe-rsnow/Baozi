@@ -6,9 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_VDF_DEPTH: usize = 64;
 
@@ -412,7 +410,6 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
 /// Uses a unique sibling temp file with `create_new` + `sync_all()` and OS atomic replace so
 /// partial or failed writes never truncate or corrupt the target file.
 pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> {
-    static VDF_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -431,63 +428,8 @@ pub fn write_file_with_backup(path: &Path, content: &str) -> Result<(), String> 
         })?;
     }
 
-    let pid = std::process::id();
-    let mut tmp_path = None;
-    let mut tmp_file = None;
-    for _ in 0..16 {
-        let seq = VDF_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut tmp_os = OsString::from(path.as_os_str());
-        tmp_os.push(format!(".baozi.{pid}.{seq}.tmp"));
-        let candidate = PathBuf::from(tmp_os);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => {
-                tmp_path = Some(candidate);
-                tmp_file = Some(file);
-                break;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(format!(
-                    "创建临时文件失败 ({}): {}",
-                    candidate.display(),
-                    err
-                ));
-            }
-        }
-    }
-
-    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
-        return Err("创建唯一临时 VDF 文件失败".to_string());
-    };
-
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "写入临时文件失败 ({}): {}",
-            tmp_path.display(),
-            err
-        ));
-    }
-    drop(file);
-
-    if let Err(rename_err) = crate::accelerator::hosts::replace_file_atomic(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "原子替换目标文件失败 ({}): {}",
-            path.display(),
-            rename_err
-        ));
-    }
-
-    Ok(())
+    bento::fs::write_string_atomic(path, content)
+        .map_err(|err| format!("原子替换目标文件失败 ({}): {}", path.display(), err))
 }
 
 #[cfg(test)]

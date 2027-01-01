@@ -167,8 +167,8 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bento"
-version = "2.4.1"
-source = "git+https://github.com/Summe-rsnow/Bento.git?tag=v2.4.1#f4f1141366320f78a7a8698a782a8b6a0f9c8453"
+version = "2.4.2"
+source = "git+https://github.com/Summe-rsnow/Bento.git?tag=v2.4.2#0f2bc253ec6fbe32fbe0555b5a413865fb6c3097"
 dependencies = [
  "base64",
  "jni 0.21.1",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-baozi"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "base64",
  "bento",

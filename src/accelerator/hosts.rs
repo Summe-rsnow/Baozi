@@ -2,9 +2,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::elevate;
 
@@ -129,101 +128,7 @@ pub(crate) fn read_hosts_file(path: &Path) -> Result<String, String> {
 /// Atomically replaces `path` via a unique sibling temp file and OS atomic rename/replace.
 /// Never falls back to truncating in-place writes so failures leave the existing file intact.
 pub(crate) fn write_hosts_file_atomic(path: &Path, content: &str) -> io::Result<()> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hosts");
-    let pid = std::process::id();
-
-    let mut tmp_path = None;
-    let mut tmp_file = None;
-    for _ in 0..16 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!("{file_name}.baozi.{pid}.{seq}.tmp"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(f) => {
-                tmp_path = Some(candidate);
-                tmp_file = Some(f);
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-
-    let (Some(tmp_path), Some(mut file)) = (tmp_path, tmp_file) else {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Failed to allocate unique temporary hosts file",
-        ));
-    };
-
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    drop(file);
-
-    match replace_file_atomic(&tmp_path, path) {
-        Ok(()) => Ok(()),
-        Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
-            Err(err)
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            lp_existing_file_name: *const u16,
-            lp_new_file_name: *const u16,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    let src_wide: Vec<u16> = src
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let dst_wide: Vec<u16> = dst
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let ok = unsafe {
-        MoveFileExW(
-            src_wide.as_ptr(),
-            dst_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn replace_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::rename(src, dst)
+    bento::fs::write_string_atomic(path, content)
 }
 
 /// Writes the managed Baozi hosts block for `domains` into the system hosts file,
