@@ -1,7 +1,6 @@
 # Baozi Design Document
 
-> **M1 状态**：已完成 NSH `0.8.0 -> 0.9.0` 纯兼容迁移（外观与行为保持不变，`cargo check --all-targets` 零警告，`cargo test` 45 lib + 10 screen 全通过）。  
-> **M4 状态**：已完成 Bento 2.0 语义角色、Motion 2.0 响应式动效重绘与桌面 Keymap (`baozi.keymap.v1`) 接入，并通过全套单元测试与 `nsh_testing::Headless` 端到端验收（`46` lib + `14` screen）。
+> **当前基线**：**NSH `0.12.0` · Bento `v2.4.0` · Baozi `v1.6.0`**（Bento 2.x 语义角色、Motion 2.1 响应式动效、桌面 Keymap `baozi.keymap.v1`、`cargo check --all-targets` 零警告）。
 
 ---
 
@@ -9,7 +8,7 @@
 
 **Baozi** — 轻量、原生的 Steam 加速、脚本注入、账号切换与原生挂卡工具
 
-- **Framework**: Built on **Native Shell (NSH 0.9.0)** and the shared **Bento 2.0** UI/desktop toolkit (`bento::motion`, `bento::keymap`, semantic `SurfaceRole`/`ControlRole`/`BorderRole`/`TextRole`/`RadiusTier`/`ControlDensity`/`ValueTone`).
+- **Framework**: Built on **Native Shell (NSH 0.12.0)** and the shared **Bento `v2.4.0`** UI/desktop toolkit (`bento::motion`, `bento::keymap`, semantic `SurfaceRole`/`ControlRole`/`BorderRole`/`TextRole`/`RadiusTier`/`ControlDensity`/`ValueTone`).
 - **Primary target**: Windows desktop (`minSize: 920×620`, default `1040×680`, native hidden `44px` title bar, system tray residency, pointer + keyboard-first workflow).
 - **Visual family**: Shares the Bento Light & Dark semantic tokens (`theme.json`), `0.5rem` (`8px`) base radius (`0.75R / R / 1.5R / 2R`), crisp `1pt` hairlines, tabular numerals on live counters, and a calm Watt-Toolkit-inspired open workspace hierarchy with minimal visual noise.
 
@@ -179,5 +178,5 @@ All presentation code in `src/` consumes colors strictly via `nsh_base::theme()`
   - `navigation.back` (`Alt+Left`): 按历史栈返回上一页（或从挂卡日志切回队列）
   - `window.fullscreen` (`Alt+Enter`, zero `F11` bindings): 切换全屏模式
   - All bound actions use `When::Auto` for IME composition protection, suspend during shortcut recording (`is_keymap_recording()`), and are isolated while modal dialogs are open.
-- Global `Escape` cancels active shortcut recording first, then delegates to semantic `dialog().on_cancel` (preserving NSH 0.9.0 input-first Escape handling when an input is focused) and restores focus to triggering buttons (`action_with_icon_ref` + `store::dialogs`).
+- Global `Escape` cancels active shortcut recording first, then delegates to semantic `dialog().on_cancel` (preserving NSH 0.12.0 input-first Escape handling when an input is focused) and restores focus to triggering buttons (`action_with_icon_ref` + `store::dialogs`).
 - High-volume streams (card-farming queue & logs) use `nsh_core::prelude::list()` with stable business/monotonic keys and zero per-row local signals.

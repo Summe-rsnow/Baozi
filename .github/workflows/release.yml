@@ -38,7 +38,7 @@ jobs:
       - name: Install nsh
         shell: pwsh
         env:
-          NSH_VERSION: v0.11.1
+          NSH_VERSION: v0.12.0
         run: |
           irm https://nsh.dev/install.ps1 | iex
           "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -133,6 +133,44 @@ jobs:
             } else {
               $issContent = $issContent -replace '(?m)^\[Setup\]\r?$', "[Setup]`r`nMinVersion=10.0.19041"
             }
+
+            # ISSUE-018: Ensure desktop shortcuts are unchecked by default.
+            $issContent = [regex]::Replace($issContent, '(?m)^(Name:\s*"desktopicon"[^\r\n]*?)(\r?)$', {
+              param($m)
+              $line = $m.Groups[1].Value
+              $eol = $m.Groups[2].Value
+              if ($line -match '(?i)\bFlags:\s*([^\s;]+)') {
+                $flags = $Matches[1]
+                if ($flags -notmatch '(?i)\bunchecked\b') {
+                  $line = $line -replace '(?i)\bFlags:\s*[^\s;]+', "Flags: $flags unchecked"
+                }
+              } else {
+                $line = "$line; Flags: unchecked"
+              }
+              "$line$eol"
+            })
+
+            # ISSUE-019: Launch post-install app as the original non-elevated user so per-user
+            # environment variables and paths match a normal launch (installer itself stays admin).
+            $issContent = [regex]::Replace($issContent, '(?ms)(^\[Run\]\r?\n)(.*?)(?=^\[|\z)', {
+              param($sec)
+              $header = $sec.Groups[1].Value
+              $body = [regex]::Replace($sec.Groups[2].Value, '(?m)^(Filename:[^\r\n]*?)(\r?)$', {
+                param($m)
+                $line = $m.Groups[1].Value
+                $eol = $m.Groups[2].Value
+                if ($line -notmatch '(?i)\brunasoriginaluser\b' -and $line -notmatch '(?i)\brunascurrentuser\b') {
+                  if ($line -match '(?i)\bFlags:\s*([^\r\n;]+)') {
+                    $flags = $Matches[1].Trim()
+                    $line = $line -replace '(?i)\bFlags:\s*[^\r\n;]+', "Flags: $flags runasoriginaluser"
+                  } else {
+                    $line = "$line; Flags: runasoriginaluser"
+                  }
+                }
+                "$line$eol"
+              })
+              "$header$body"
+            })
             $uninstallMatch = [regex]::Match($issContent, $uninstallPattern)
             $preservedRegLines = @([regex]::Matches($uninstallMatch.Value, '(?m)^\s*RegDeleteKeyIncludingSubkeys\([^\r\n]+\);\s*$') | ForEach-Object { "  " + $_.Value.Trim() })
             $preservedBlock = if ($preservedRegLines.Count -gt 0) { ($preservedRegLines -join "`r`n") + "`r`n" } else { "" }
