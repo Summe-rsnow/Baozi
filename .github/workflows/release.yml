@@ -74,7 +74,7 @@ jobs:
             throw "Inno Setup 6 (ISCC.exe) not found; cannot rebuild setup installer"
           }
 
-          $uninstallCode = @'
+          $runHelperCode = @'
           procedure NshDeleteRunValueIfMatches(const ValueName, Exe: String);
           var
             Command: String;
@@ -84,17 +84,6 @@ jobs:
             if (CompareText(NshProgram(Command), Exe) = 0)
               or (CompareText(NshProgram(NshExpand(Command)), Exe) = 0) then
               RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', ValueName);
-          end;
-
-          procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-          var
-            Exe: String;
-          begin
-            if CurUninstallStep <> usUninstall then
-              Exit;
-            Exe := ExpandConstant('{app}') + '\Baozi.exe';
-            NshDeleteRunValueIfMatches('com.xcmm.baozi', Exe);
-            NshDeleteRunValueIfMatches('Baozi', Exe);
           end;
           '@
 
@@ -172,10 +161,17 @@ jobs:
               "$header$body"
             })
             $uninstallMatch = [regex]::Match($issContent, $uninstallPattern)
-            $preservedRegLines = @([regex]::Matches($uninstallMatch.Value, '(?m)^\s*RegDeleteKeyIncludingSubkeys\([^\r\n]+\);\s*$') | ForEach-Object { "  " + $_.Value.Trim() })
-            $preservedBlock = if ($preservedRegLines.Count -gt 0) { ($preservedRegLines -join "`r`n") + "`r`n" } else { "" }
-            $effectiveUninstallCode = $uninstallCode -replace '(?m)^(\s*Exe := ExpandConstant)', ($preservedBlock + '$1')
-            $issContent = [regex]::Replace($issContent, $uninstallPattern, $effectiveUninstallCode)
+            $procBody = $uninstallMatch.Value
+            $uninstallInject = "  NshDeleteRunValueIfMatches('com.xcmm.baozi', Exe);`r`n  NshDeleteRunValueIfMatches('Baozi', Exe);"
+            if ($procBody -match '(?m)^\s*if not RegQueryStringValue\(') {
+              $updatedProc = [regex]::Replace($procBody, '(?m)^(\s*if not RegQueryStringValue\()', { param($em) $uninstallInject + "`r`n" + $em.Groups[1].Value }, 1)
+            } elseif ($procBody -match '(?m)^\s*Exe := ExpandConstant[^\r\n]+;\s*\r?\n') {
+              $updatedProc = [regex]::Replace($procBody, '(?m)^(\s*Exe := ExpandConstant[^\r\n]+;\s*\r?\n)', { param($em) $em.Groups[1].Value + $uninstallInject + "`r`n" }, 1)
+            } else {
+              $updatedProc = [regex]::Replace($procBody, '(?m)^(begin\r?\n)', { param($em) $em.Groups[1].Value + "  if CurUninstallStep = usUninstall then`r`n  begin`r`n    NshDeleteRunValueIfMatches('com.xcmm.baozi', ExpandConstant('{app}') + '\Baozi.exe');`r`n    NshDeleteRunValueIfMatches('Baozi', ExpandConstant('{app}') + '\Baozi.exe');`r`n  end;`r`n" }, 1)
+            }
+            $replacement = $runHelperCode + "`r`n`r`n" + $updatedProc
+            $issContent = $issContent.Substring(0, $uninstallMatch.Index) + $replacement + $issContent.Substring($uninstallMatch.Index + $uninstallMatch.Length)
             Set-Content -Path $_.FullName -Value $issContent -Encoding UTF8
 
             & $iscc "/O.nsh/out" $_.FullName
